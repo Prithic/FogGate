@@ -1,0 +1,24 @@
+# Local-only database services for FogGate.
+# Security invariant: bind strictly to 127.0.0.1 (loopback only).
+# Never expose development database endpoints to 0.0.0.0 or the public internet.
+
+services:
+  extenddb:
+    image: extenddb/extenddb-dev:1.0.0
+    container_name: foggate-extenddb
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./.extenddb-data:/data
+    restart: unless-stopped
+
+  dynamodb-local:
+    image: amazon/dynamodb-local:2.5.4
+    container_name: foggate-dynamodb-local
+    profiles: ["fallback"]
+    command: "-jar DynamoDBLocal.jar -sharedDb -dbPath /home/dynamodblocal/data"
+    ports:
+      - "127.0.0.1:8001:8000"
+    volumes:
+      - ./.dynamodb-data:/home/dynamodblocal/data
+    restart: unless-stopped
