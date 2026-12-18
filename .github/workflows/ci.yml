@@ -1,0 +1,56 @@
+name: FogGate Deterministic CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  backend-checks:
+    name: Python 3.12 lint, tests, and Cedar Linux gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install pinned backend and verification dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt pytest==8.3.4 ruff==0.8.6
+
+      - name: Ruff lint check
+        run: ruff check backend scripts tests
+
+      - name: Ruff format check
+        run: ruff format --check backend scripts tests
+
+      - name: Deterministic pytest suite
+        run: pytest -v
+
+      # Note: Running gate_cedar.py on ubuntu-latest verifies Linux cedarpy execution,
+      # NOT AWS SAM Lambda container runtime compatibility (verified separately with SAM).
+      - name: Cedar policy compatibility gate (Linux)
+        env:
+          PYTHONPATH: "."
+        run: python scripts/gate_cedar.py
+
+      - name: Upload Cedar Linux gate evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cedar-linux-gate-evidence
+          path: evidence/feasibility/cedar_gate.json
+          retention-days: 14
