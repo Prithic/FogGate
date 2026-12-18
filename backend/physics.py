@@ -72,7 +72,7 @@ def kmh_to_mps(speed_kmh: float) -> float:
 
 
 def mps_to_kmh(speed_mps: float) -> float:
-    """Convert speed from m/s to km/s * 1000 (km/h)."""
+    """Convert speed from m/s to km/h."""
     val = _validate_positive_finite(speed_mps, "speed_mps", allow_zero=True)
     return val * KMH_PER_MPS
 
@@ -156,8 +156,12 @@ def evaluate_profile_comparison(
     visibility_m: float,
     reference_speed_kmh: float,
     profile: SurfaceProfile,
-) -> dict[str, float | str | bool]:
-    """Compute a complete structured physics comparison for a surface profile."""
+) -> dict[str, object]:
+    """Compute a structured physics comparison for a surface profile.
+
+    Internal numeric fields remain unrounded for downstream decision calculations;
+    rounded values are isolated under `display` for presentation only.
+    """
     r_dist = reaction_distance(reference_speed_kmh, profile.reaction_time_s)
     b_dist = braking_distance(reference_speed_kmh, profile.friction_mu)
     total_d = r_dist + b_dist
@@ -179,11 +183,18 @@ def evaluate_profile_comparison(
         "gravity_mps2": GRAVITY_MPS2,
         "visibility_m": float(visibility_m),
         "reference_speed_kmh": float(reference_speed_kmh),
-        "reaction_distance_m": round(r_dist, 2),
-        "braking_distance_m": round(b_dist, 2),
-        "stopping_distance_m": round(total_d, 2),
-        "visibility_margin_m": round(margin, 2),
+        "reaction_distance_m": r_dist,
+        "braking_distance_m": b_dist,
+        "stopping_distance_m": total_d,
+        "visibility_margin_m": margin,
         "has_visibility_deficit": margin < 0.0,
-        "visibility_speed_bound_kmh": round(bound_kmh, 2),
+        "visibility_speed_bound_kmh": bound_kmh,
+        "display": {
+            "reaction_distance_m": round(r_dist, 2),
+            "braking_distance_m": round(b_dist, 2),
+            "stopping_distance_m": round(total_d, 2),
+            "visibility_margin_m": round(margin, 2),
+            "visibility_speed_bound_kmh": round(bound_kmh, 2),
+        },
         "assumption_note": profile.disclaimer,
     }

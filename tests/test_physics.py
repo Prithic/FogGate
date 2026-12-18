@@ -155,7 +155,12 @@ class TestBoundaryAndInvalidInputs:
     def test_evaluate_profile_comparison_structure(self) -> None:
         res = evaluate_profile_comparison(40.0, 75.0, DAMP_PROFILE)
         assert res["profile"] == "damp_illustrative"
-        assert res["stopping_distance_m"] == 115.29
-        assert res["visibility_margin_m"] == -75.29
+        assert math.isclose(float(res["stopping_distance_m"]), 115.28819393880556, rel_tol=1e-12)
+        assert math.isclose(float(res["visibility_margin_m"]), -75.28819393880556, rel_tol=1e-12)
         assert res["has_visibility_deficit"] is True
-        assert res["visibility_speed_bound_kmh"] == 36.29
+        assert math.isclose(float(res["visibility_speed_bound_kmh"]), 36.290431, rel_tol=1e-5)
+        display = res["display"]
+        assert isinstance(display, dict)
+        assert display["stopping_distance_m"] == 115.29
+        assert display["visibility_margin_m"] == -75.29
+        assert display["visibility_speed_bound_kmh"] == 36.29
