@@ -1,15 +1,20 @@
 # Local-only database services for FogGate.
 # Security invariant: bind strictly to 127.0.0.1 (loopback only).
 # Never expose development database endpoints to 0.0.0.0 or the public internet.
+#
+# Official AWS ExtendDB 1.0 dev container configuration:
+#   - HTTP port: 18080
+#   - Persistent SQLite storage directory: /var/lib/extenddb
+#   - Ephemeral in-memory override (not used here): EXTENDDB__STORAGE__SQLITE__PATH=:memory:
 
 services:
   extenddb:
     image: extenddb/extenddb-dev:1.0.0
     container_name: foggate-extenddb
     ports:
-      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:18080:18080"
     volumes:
-      - ./.extenddb-data:/data
+      - ./.extenddb-data:/var/lib/extenddb
     restart: unless-stopped
 
   dynamodb-local:
