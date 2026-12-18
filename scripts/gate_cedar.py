@@ -1,4 +1,4 @@
-"""Phase 0 feasibility gate for Cedar policy evaluation via cedarpy."""
+"""Cedar policy compatibility gate for FogGate (uses authoritative backend.policy)."""
 
 from __future__ import annotations
 
@@ -10,209 +10,209 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-import cedarpy
+from backend.policy import (
+    AuthoritativeEvidenceState,
+    AuthoritativeTripState,
+    evaluate_policy,
+)
+
+DISPATCHER = 'Dispatcher::"solo-operator"'
+UNAUTHORIZED_DISPATCHER = 'Dispatcher::"untrusted-user"'
+SYSTEM_EVALUATOR = 'System::"weather-evaluator"'
 
 
-def _eval_case(
-    policies_text: str,
+def _run_case(
     name: str,
+    *,
     principal: str,
     action: str,
-    resource_id: str,
-    current_version: int,
-    context: dict[str, Any],
+    expected_version: Any,
+    trip: AuthoritativeTripState,
+    evidence: AuthoritativeEvidenceState,
     expected_allowed: bool,
+    expect_errors: bool = False,
+    policies_text: str | None = None,
 ) -> dict[str, Any]:
-    entities = [
-        {
-            "uid": {"type": "Trip", "id": resource_id},
-            "attrs": {"current_version": current_version},
-            "parents": [],
-        }
-    ]
-    request = {
-        "principal": principal,
-        "action": f'Action::"{action}"',
-        "resource": f'Trip::"{resource_id}"',
-        "context": context,
-    }
-    res = cedarpy.is_authorized(request, policies_text, entities)
-    allowed = res.allowed
-    reasons = list(res.diagnostics.reasons) if res.diagnostics else []
-    errors = [str(e) for e in (res.diagnostics.errors if res.diagnostics else [])]
+    res = evaluate_policy(
+        principal=principal,
+        action=action,
+        expected_version=expected_version,
+        trip=trip,
+        evidence=evidence,
+        policies_text=policies_text,
+    )
+    has_errors = len(res.errors) > 0
+    passed = (res.allowed == expected_allowed) and (has_errors == expect_errors)
     return {
         "case": name,
         "expected_allowed": expected_allowed,
-        "actual_allowed": allowed,
-        "passed": (allowed == expected_allowed) and (len(errors) == 0),
-        "decision": str(res.decision),
-        "determining_policies": reasons,
-        "errors": errors,
+        "actual_allowed": res.allowed,
+        "decision": res.decision,
+        "determining_policies": list(res.determining_policies),
+        "errors": list(res.errors),
+        "explanation": res.explanation,
+        "passed": passed,
     }
 
 
 def main() -> None:
-    policy_path = Path("policies/departure.cedar")
-    policies_text = policy_path.read_text(encoding="utf-8")
+    trip_v2_held = AuthoritativeTripState("trip-1", current_version=2, current_decision="HELD")
+    trip_v2_cancelled = AuthoritativeTripState(
+        "trip-1", current_version=2, current_decision="CANCELLED"
+    )
+    ev_fresh_lower = AuthoritativeEvidenceState("ONLINE", "FRESH", "LOWER_ESTIMATED_RISK")
+    ev_fresh_high = AuthoritativeEvidenceState("ONLINE", "FRESH", "HIGH_RISK")
+    ev_stale_lower = AuthoritativeEvidenceState("ONLINE", "STALE", "LOWER_ESTIMATED_RISK")
+    ev_offline_lower = AuthoritativeEvidenceState("OFFLINE", "FRESH", "LOWER_ESTIMATED_RISK")
+
+    # Policy that returns Allow on one rule alongside a runtime diagnostics error on another rule
+    allow_with_diag_error_policy = """
+permit (principal == Dispatcher::"solo-operator", action == Action::"HOLD", resource);
+permit (principal == Dispatcher::"solo-operator", action == Action::"HOLD", resource)
+when { context.missing_attr == "x" };
+"""
 
     cases = [
-        _eval_case(
-            policies_text,
-            "hold_matching_version",
-            'Dispatcher::"solo-operator"',
-            "HOLD",
-            "trip-1",
-            current_version=2,
-            context={
-                "expected_version": 2,
-                "connectivity": "OFFLINE",
-                "freshness": "STALE",
-                "risk": "HIGH_RISK",
-            },
+        _run_case(
+            "dispatcher_hold_matching_version",
+            principal=DISPATCHER,
+            action="HOLD",
+            expected_version=2,
+            trip=trip_v2_held,
+            evidence=ev_fresh_high,
             expected_allowed=True,
         ),
-        _eval_case(
-            policies_text,
-            "hold_stale_version_denied",
-            'Dispatcher::"solo-operator"',
-            "HOLD",
-            "trip-1",
-            current_version=3,
-            context={
-                "expected_version": 2,
-                "connectivity": "ONLINE",
-                "freshness": "FRESH",
-                "risk": "HIGH_RISK",
-            },
+        _run_case(
+            "unauthorized_principal_hold_denied",
+            principal=UNAUTHORIZED_DISPATCHER,
+            action="HOLD",
+            expected_version=2,
+            trip=trip_v2_held,
+            evidence=ev_fresh_lower,
             expected_allowed=False,
         ),
-        _eval_case(
-            policies_text,
+        _run_case(
+            "dispatcher_stale_version_denied",
+            principal=DISPATCHER,
+            action="HOLD",
+            expected_version=1,
+            trip=trip_v2_held,
+            evidence=ev_fresh_high,
+            expected_allowed=False,
+        ),
+        _run_case(
+            "terminal_cancelled_blocks_hold",
+            principal=DISPATCHER,
+            action="HOLD",
+            expected_version=2,
+            trip=trip_v2_cancelled,
+            evidence=ev_fresh_lower,
+            expected_allowed=False,
+        ),
+        _run_case(
+            "terminal_cancelled_blocks_apply_evaluation",
+            principal=SYSTEM_EVALUATOR,
+            action="APPLY_EVALUATION",
+            expected_version=2,
+            trip=trip_v2_cancelled,
+            evidence=ev_fresh_high,
+            expected_allowed=False,
+        ),
+        _run_case(
             "review_denied_when_stale",
-            'Dispatcher::"solo-operator"',
-            "REQUEST_REVIEW",
-            "trip-1",
-            current_version=2,
-            context={
-                "expected_version": 2,
-                "connectivity": "ONLINE",
-                "freshness": "STALE",
-                "risk": "LOWER_ESTIMATED_RISK",
-            },
+            principal=DISPATCHER,
+            action="REQUEST_REVIEW",
+            expected_version=2,
+            trip=trip_v2_held,
+            evidence=ev_stale_lower,
             expected_allowed=False,
         ),
-        _eval_case(
-            policies_text,
+        _run_case(
             "review_denied_when_offline",
-            'Dispatcher::"solo-operator"',
-            "REQUEST_REVIEW",
-            "trip-1",
-            current_version=2,
-            context={
-                "expected_version": 2,
-                "connectivity": "OFFLINE",
-                "freshness": "FRESH",
-                "risk": "LOWER_ESTIMATED_RISK",
-            },
+            principal=DISPATCHER,
+            action="REQUEST_REVIEW",
+            expected_version=2,
+            trip=trip_v2_held,
+            evidence=ev_offline_lower,
             expected_allowed=False,
         ),
-        _eval_case(
-            policies_text,
+        _run_case(
             "review_denied_when_high_risk",
-            'Dispatcher::"solo-operator"',
-            "REQUEST_REVIEW",
-            "trip-1",
-            current_version=2,
-            context={
-                "expected_version": 2,
-                "connectivity": "ONLINE",
-                "freshness": "FRESH",
-                "risk": "HIGH_RISK",
-            },
+            principal=DISPATCHER,
+            action="REQUEST_REVIEW",
+            expected_version=2,
+            trip=trip_v2_held,
+            evidence=ev_fresh_high,
             expected_allowed=False,
         ),
-        _eval_case(
-            policies_text,
+        _run_case(
             "review_permitted_when_fresh_online_lower_risk",
-            'Dispatcher::"solo-operator"',
-            "REQUEST_REVIEW",
-            "trip-1",
-            current_version=2,
-            context={
-                "expected_version": 2,
-                "connectivity": "ONLINE",
-                "freshness": "FRESH",
-                "risk": "LOWER_ESTIMATED_RISK",
-            },
+            principal=DISPATCHER,
+            action="REQUEST_REVIEW",
+            expected_version=2,
+            trip=trip_v2_held,
+            evidence=ev_fresh_lower,
             expected_allowed=True,
         ),
-        _eval_case(
-            policies_text,
+        _run_case(
+            "system_apply_evaluation_matching_version",
+            principal=SYSTEM_EVALUATOR,
+            action="APPLY_EVALUATION",
+            expected_version=2,
+            trip=trip_v2_held,
+            evidence=ev_fresh_high,
+            expected_allowed=True,
+        ),
+        _run_case(
+            "system_apply_evaluation_stale_version_denied",
+            principal=SYSTEM_EVALUATOR,
+            action="APPLY_EVALUATION",
+            expected_version=1,
+            trip=trip_v2_held,
+            evidence=ev_fresh_high,
+            expected_allowed=False,
+        ),
+        _run_case(
+            "dispatcher_cannot_apply_evaluation",
+            principal=DISPATCHER,
+            action="APPLY_EVALUATION",
+            expected_version=2,
+            trip=trip_v2_held,
+            evidence=ev_fresh_high,
+            expected_allowed=False,
+        ),
+        _run_case(
             "default_deny_unknown_action",
-            'Dispatcher::"solo-operator"',
-            "CLEAR_FOR_TRAVEL",
-            "trip-1",
-            current_version=2,
-            context={
-                "expected_version": 2,
-                "connectivity": "ONLINE",
-                "freshness": "FRESH",
-                "risk": "LOWER_ESTIMATED_RISK",
-            },
+            principal=DISPATCHER,
+            action="CLEAR_FOR_TRAVEL",
+            expected_version=2,
+            trip=trip_v2_held,
+            evidence=ev_fresh_lower,
             expected_allowed=False,
         ),
-        _eval_case(
-            policies_text,
-            "apply_evaluation_permitted_for_system",
-            'System::"weather-evaluator"',
-            "APPLY_EVALUATION",
-            "trip-1",
-            current_version=2,
-            context={
-                "expected_version": 2,
-                "connectivity": "ONLINE",
-                "freshness": "FRESH",
-                "risk": "HIGH_RISK",
-            },
-            expected_allowed=True,
-        ),
-        _eval_case(
-            policies_text,
-            "apply_evaluation_denied_for_dispatcher",
-            'Dispatcher::"solo-operator"',
-            "APPLY_EVALUATION",
-            "trip-1",
-            current_version=2,
-            context={
-                "expected_version": 2,
-                "connectivity": "ONLINE",
-                "freshness": "FRESH",
-                "risk": "HIGH_RISK",
-            },
+        _run_case(
+            "allow_with_diagnostics_error_fails_closed",
+            principal=DISPATCHER,
+            action="HOLD",
+            expected_version=2,
+            trip=trip_v2_held,
+            evidence=ev_fresh_lower,
             expected_allowed=False,
+            expect_errors=True,
+            policies_text=allow_with_diag_error_policy,
+        ),
+        _run_case(
+            "malformed_policy_fails_closed",
+            principal=DISPATCHER,
+            action="HOLD",
+            expected_version=2,
+            trip=trip_v2_held,
+            evidence=ev_fresh_lower,
+            expected_allowed=False,
+            expect_errors=True,
+            policies_text="permit (INVALID SYNTAX",
         ),
     ]
-
-    # Test malformed policy fails closed
-    bad_res = cedarpy.is_authorized(
-        {
-            "principal": 'Dispatcher::"solo-operator"',
-            "action": 'Action::"HOLD"',
-            "resource": 'Trip::"trip-1"',
-            "context": {},
-        },
-        "permit (INVALID SYNTAX",
-        [],
-    )
-    malformed_case = {
-        "case": "malformed_policy_fails_closed",
-        "expected_allowed": False,
-        "actual_allowed": bad_res.allowed,
-        "passed": (not bad_res.allowed) and len(bad_res.diagnostics.errors) > 0,
-        "decision": str(bad_res.decision),
-        "errors": [str(e) for e in bad_res.diagnostics.errors],
-    }
-    cases.append(malformed_case)
 
     all_passed = all(c["passed"] for c in cases)
     report = {
@@ -220,8 +220,9 @@ def main() -> None:
         "platform": platform.platform(),
         "python_version": sys.version,
         "cedarpy_version": importlib.metadata.version("cedarpy"),
-        "policy_file": str(policy_path),
+        "policy_file": "policies/departure.cedar",
         "all_passed": all_passed,
+        "case_count": len(cases),
         "cases": cases,
     }
 
@@ -229,11 +230,15 @@ def main() -> None:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
-    print(f"Cedar gate all_passed={all_passed} (cedarpy {report['cedarpy_version']})")
+    print(
+        f"Cedar gate all_passed={all_passed} ({len(cases)} cases, "
+        f"cedarpy {report['cedarpy_version']})"
+    )
     for c in cases:
         print(
             f"  {'PASS' if c['passed'] else 'FAIL'} {c['case']}: "
-            f"allowed={c['actual_allowed']} policies={c.get('determining_policies', [])}"
+            f"decision={c['decision']} policies={c['determining_policies']} "
+            f"errors={len(c['errors'])}"
         )
     if not all_passed:
         sys.exit(1)

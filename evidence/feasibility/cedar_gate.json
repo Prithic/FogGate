@@ -1,115 +1,187 @@
 {
-  "executed_at_utc": "2026-12-18T17:37:42.983340+00:00",
+  "executed_at_utc": "2026-12-18T18:04:49.325737+00:00",
   "platform": "Windows-11-10.0.26300-SP0",
   "python_version": "3.12.13 (main, Mar 24 2026, 22:57:53) [MSC v.1944 64 bit (AMD64)]",
   "cedarpy_version": "4.12.2",
-  "policy_file": "policies\\departure.cedar",
+  "policy_file": "policies/departure.cedar",
   "all_passed": true,
+  "case_count": 15,
   "cases": [
     {
-      "case": "hold_matching_version",
+      "case": "dispatcher_hold_matching_version",
       "expected_allowed": true,
       "actual_allowed": true,
-      "passed": true,
-      "decision": "Decision.Allow",
+      "decision": "ALLOW",
       "determining_policies": [
-        "policy2"
+        "policy3"
       ],
-      "errors": []
+      "errors": [],
+      "explanation": "Action HOLD permitted for Dispatcher::\"solo-operator\" on Trip::trip-1 (v2). Policy does not certify road safety.",
+      "passed": true
     },
     {
-      "case": "hold_stale_version_denied",
+      "case": "unauthorized_principal_hold_denied",
       "expected_allowed": false,
       "actual_allowed": false,
-      "passed": true,
-      "decision": "Decision.Deny",
+      "decision": "DENY",
+      "determining_policies": [],
+      "errors": [],
+      "explanation": "Action HOLD denied by default (no matching permit policy) for Dispatcher::\"untrusted-user\" on Trip::trip-1.",
+      "passed": true
+    },
+    {
+      "case": "dispatcher_stale_version_denied",
+      "expected_allowed": false,
+      "actual_allowed": false,
+      "decision": "DENY",
+      "determining_policies": [
+        "policy1"
+      ],
+      "errors": [],
+      "explanation": "Action HOLD explicitly forbidden for Dispatcher::\"solo-operator\" on Trip::trip-1 (state=HELD, v2, expected_v=1, freshness=FRESH, connectivity=ONLINE, risk=HIGH_RISK).",
+      "passed": true
+    },
+    {
+      "case": "terminal_cancelled_blocks_hold",
+      "expected_allowed": false,
+      "actual_allowed": false,
+      "decision": "DENY",
       "determining_policies": [
         "policy0"
       ],
-      "errors": []
+      "errors": [],
+      "explanation": "Action HOLD explicitly forbidden for Dispatcher::\"solo-operator\" on Trip::trip-1 (state=CANCELLED, v2, expected_v=2, freshness=FRESH, connectivity=ONLINE, risk=LOWER_ESTIMATED_RISK).",
+      "passed": true
+    },
+    {
+      "case": "terminal_cancelled_blocks_apply_evaluation",
+      "expected_allowed": false,
+      "actual_allowed": false,
+      "decision": "DENY",
+      "determining_policies": [
+        "policy0"
+      ],
+      "errors": [],
+      "explanation": "Action APPLY_EVALUATION explicitly forbidden for System::\"weather-evaluator\" on Trip::trip-1 (state=CANCELLED, v2, expected_v=2, freshness=FRESH, connectivity=ONLINE, risk=HIGH_RISK).",
+      "passed": true
     },
     {
       "case": "review_denied_when_stale",
       "expected_allowed": false,
       "actual_allowed": false,
-      "passed": true,
-      "decision": "Decision.Deny",
+      "decision": "DENY",
       "determining_policies": [
-        "policy1"
+        "policy2"
       ],
-      "errors": []
+      "errors": [],
+      "explanation": "Action REQUEST_REVIEW explicitly forbidden for Dispatcher::\"solo-operator\" on Trip::trip-1 (state=HELD, v2, expected_v=2, freshness=STALE, connectivity=ONLINE, risk=LOWER_ESTIMATED_RISK).",
+      "passed": true
     },
     {
       "case": "review_denied_when_offline",
       "expected_allowed": false,
       "actual_allowed": false,
-      "passed": true,
-      "decision": "Decision.Deny",
+      "decision": "DENY",
       "determining_policies": [
-        "policy1"
+        "policy2"
       ],
-      "errors": []
+      "errors": [],
+      "explanation": "Action REQUEST_REVIEW explicitly forbidden for Dispatcher::\"solo-operator\" on Trip::trip-1 (state=HELD, v2, expected_v=2, freshness=FRESH, connectivity=OFFLINE, risk=LOWER_ESTIMATED_RISK).",
+      "passed": true
     },
     {
       "case": "review_denied_when_high_risk",
       "expected_allowed": false,
       "actual_allowed": false,
-      "passed": true,
-      "decision": "Decision.Deny",
+      "decision": "DENY",
       "determining_policies": [
-        "policy1"
+        "policy2"
       ],
-      "errors": []
+      "errors": [],
+      "explanation": "Action REQUEST_REVIEW explicitly forbidden for Dispatcher::\"solo-operator\" on Trip::trip-1 (state=HELD, v2, expected_v=2, freshness=FRESH, connectivity=ONLINE, risk=HIGH_RISK).",
+      "passed": true
     },
     {
       "case": "review_permitted_when_fresh_online_lower_risk",
       "expected_allowed": true,
       "actual_allowed": true,
-      "passed": true,
-      "decision": "Decision.Allow",
+      "decision": "ALLOW",
       "determining_policies": [
-        "policy4"
+        "policy5"
       ],
-      "errors": []
+      "errors": [],
+      "explanation": "Action REQUEST_REVIEW permitted for Dispatcher::\"solo-operator\" on Trip::trip-1 (v2). Policy does not certify road safety.",
+      "passed": true
+    },
+    {
+      "case": "system_apply_evaluation_matching_version",
+      "expected_allowed": true,
+      "actual_allowed": true,
+      "decision": "ALLOW",
+      "determining_policies": [
+        "policy6"
+      ],
+      "errors": [],
+      "explanation": "Action APPLY_EVALUATION permitted for System::\"weather-evaluator\" on Trip::trip-1 (v2). Policy does not certify road safety.",
+      "passed": true
+    },
+    {
+      "case": "system_apply_evaluation_stale_version_denied",
+      "expected_allowed": false,
+      "actual_allowed": false,
+      "decision": "DENY",
+      "determining_policies": [
+        "policy1"
+      ],
+      "errors": [],
+      "explanation": "Action APPLY_EVALUATION explicitly forbidden for System::\"weather-evaluator\" on Trip::trip-1 (state=HELD, v2, expected_v=1, freshness=FRESH, connectivity=ONLINE, risk=HIGH_RISK).",
+      "passed": true
+    },
+    {
+      "case": "dispatcher_cannot_apply_evaluation",
+      "expected_allowed": false,
+      "actual_allowed": false,
+      "decision": "DENY",
+      "determining_policies": [],
+      "errors": [],
+      "explanation": "Action APPLY_EVALUATION denied by default (no matching permit policy) for Dispatcher::\"solo-operator\" on Trip::trip-1.",
+      "passed": true
     },
     {
       "case": "default_deny_unknown_action",
       "expected_allowed": false,
       "actual_allowed": false,
-      "passed": true,
-      "decision": "Decision.Deny",
+      "decision": "DENY",
       "determining_policies": [],
-      "errors": []
+      "errors": [],
+      "explanation": "Action CLEAR_FOR_TRAVEL denied by default (no matching permit policy) for Dispatcher::\"solo-operator\" on Trip::trip-1.",
+      "passed": true
     },
     {
-      "case": "apply_evaluation_permitted_for_system",
-      "expected_allowed": true,
-      "actual_allowed": true,
-      "passed": true,
-      "decision": "Decision.Allow",
-      "determining_policies": [
-        "policy5"
-      ],
-      "errors": []
-    },
-    {
-      "case": "apply_evaluation_denied_for_dispatcher",
+      "case": "allow_with_diagnostics_error_fails_closed",
       "expected_allowed": false,
       "actual_allowed": false,
-      "passed": true,
-      "decision": "Decision.Deny",
-      "determining_policies": [],
-      "errors": []
+      "decision": "DENY",
+      "determining_policies": [
+        "policy0"
+      ],
+      "errors": [
+        "error while evaluating policy `policy1`: record does not have the attribute `missing_attr`"
+      ],
+      "explanation": "Denied fail-closed due to Cedar evaluation diagnostics error(s).",
+      "passed": true
     },
     {
       "case": "malformed_policy_fails_closed",
       "expected_allowed": false,
       "actual_allowed": false,
-      "passed": true,
-      "decision": "Decision.NoDecision",
+      "decision": "DENY",
+      "determining_policies": [],
       "errors": [
         "policy parse errors:\nunexpected token `SYNTAX`"
-      ]
+      ],
+      "explanation": "Denied fail-closed due to Cedar evaluation diagnostics error(s).",
+      "passed": true
     }
   ]
 }
