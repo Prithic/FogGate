@@ -1,0 +1,563 @@
+"""Weather ingestion, METAR visibility parsing, and Haversine spatial utilities for FogGate.
+
+Safety & provenance invariants:
+- Airport METAR observations (VIDP, VIAG) are NEVER highway ground truth.
+- Every record carries an explicit provenance tag:
+  LIVE_OBSERVATION | LIVE_FORECAST | HISTORICAL_REPLAY | CACHED_OBSERVATION | SIMULATED_TEST.
+- METAR prevailing visibility parsing strictly excludes RVR (Rxx/xxxx), trend forecasts
+  (BECMG, TEMPO, FM, PROB, NOSIG), and remarks (RMK).
+- JSON `visib` from Aviation Weather Center is in statute miles (1 SM = 1609.344 m), NOT metres.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from fractions import Fraction
+from typing import Any
+
+import requests
+
+METRES_PER_STATUTE_MILE: float = 1609.344
+EARTH_RADIUS_KM: float = 6371.0088
+
+PROVENANCE_LIVE_OBSERVATION = "LIVE_OBSERVATION"
+PROVENANCE_LIVE_FORECAST = "LIVE_FORECAST"
+PROVENANCE_HISTORICAL_REPLAY = "HISTORICAL_REPLAY"
+PROVENANCE_CACHED_OBSERVATION = "CACHED_OBSERVATION"
+PROVENANCE_SIMULATED_TEST = "SIMULATED_TEST"
+
+VALID_PROVENANCES = frozenset(
+    {
+        PROVENANCE_LIVE_OBSERVATION,
+        PROVENANCE_LIVE_FORECAST,
+        PROVENANCE_HISTORICAL_REPLAY,
+        PROVENANCE_CACHED_OBSERVATION,
+        PROVENANCE_SIMULATED_TEST,
+    }
+)
+
+CORRIDOR_WAYPOINTS: tuple[dict[str, Any], ...] = (
+    {"id": "noida", "name": "Noida Zero Point", "lat": 28.5355, "lon": 77.3910, "km": 0.0},
+    {"id": "jewar", "name": "Jewar", "lat": 28.1286, "lon": 77.5562, "km": 48.0},
+    {"id": "mathura", "name": "Mathura", "lat": 27.4924, "lon": 77.6737, "km": 115.0},
+    {"id": "agra", "name": "Agra Kuberpur", "lat": 27.1767, "lon": 78.0081, "km": 165.0},
+)
+
+# Stop-tokens that begin trend forecasts or remarks — excluded from current observation parsing.
+_TREND_OR_REMARK_RE = re.compile(r"^(?:RMK|BECMG|TEMPO|NOSIG|INTER|PROB\d{2}|FM\d{6})$")
+_STATION_RE = re.compile(r"^[A-Z]{4}$")
+_OBS_TIME_RE = re.compile(r"^\d{6}Z$")
+_WIND_RE = re.compile(r"^(?:VRB|\d{3})\d{2,3}(?:G\d{2,3})?(?:KT|MPS|KMH)$")
+_WIND_VAR_RE = re.compile(r"^\d{3}V\d{3}$")
+_RVR_RE = re.compile(r"^R\d{2}[LRC]?/[MP]?\d{4}(?:V[MP]?\d{4})?(?:FT)?[UDN]?$")
+_METRIC_4_RE = re.compile(r"^(\d{4})$")
+_DIRECTIONAL_RE = re.compile(r"^(\d{4})(N|NE|E|SE|S|SW|W|NW|NDV)$")
+_SM_SINGLE_RE = re.compile(r"^([MP])?(\d+(?:/\d+)?|\d+\.\d+)SM$")
+_WHOLE_INT_RE = re.compile(r"^\d+$")
+_FRAC_SM_RE = re.compile(r"^(\d+/\d+)SM$")
+_TEMP_DEW_RE = re.compile(r"^M?\d{2}/M?\d{2}$")
+_ALTIMETER_RE = re.compile(r"^[QA]\d{4}$")
+
+
+@dataclass(frozen=True, slots=True)
+class MetarVisibility:
+    """Parsed prevailing visibility from a METAR report."""
+
+    visibility_m: float | None
+    is_lower_bound: bool
+    is_upper_bound: bool
+    qualifier: str
+    source_unit: str
+    raw_token: str | None
+    directional_visibility_m: float | None = None
+    directional_token: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class NormalizedObservation:
+    """Normalized airport METAR observation with explicit spatial and provenance metadata."""
+
+    station_icao: str
+    station_name: str
+    lat: float
+    lon: float
+    nearest_waypoint_id: str
+    nearest_waypoint_name: str
+    distance_to_corridor_km: float
+    observed_at_utc: datetime
+    visibility: MetarVisibility
+    raw_metar: str
+    source_url: str
+    provenance: str
+    location_disclaimer: str = (
+        "Airport METAR observation; NOT a direct Yamuna Expressway surface measurement."
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class NormalizedForecastPoint:
+    """Normalized Open-Meteo corridor forecast estimate."""
+
+    waypoint_id: str
+    waypoint_name: str
+    lat: float
+    lon: float
+    valid_at_utc: datetime
+    visibility_m: float | None
+    temperature_c: float | None
+    dew_point_c: float | None
+    relative_humidity_pct: float | None
+    wind_speed_kmh: float | None
+    source_url: str
+    provenance: str
+    model_disclaimer: str = (
+        "Gridded NWP model estimate from Open-Meteo; NOT a measured highway visibility reading."
+    )
+
+
+def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Return great-circle distance in kilometres between two WGS-84 coordinates."""
+    coords = (lat1, lon1, lat2, lon2)
+    if any(
+        not isinstance(c, int | float) or isinstance(c, bool) or not math.isfinite(c)
+        for c in coords
+    ):
+        raise ValueError(f"Coordinates must be finite numbers, got {coords!r}")
+    if not (-90.0 <= lat1 <= 90.0 and -90.0 <= lat2 <= 90.0):
+        raise ValueError("Latitude must be within [-90, 90]")
+    if not (-180.0 <= lon1 <= 180.0 and -180.0 <= lon2 <= 180.0):
+        raise ValueError("Longitude must be within [-180, 180]")
+
+    phi1 = math.radians(lat1)
+    phi2 = math.radians(lat2)
+    dphi = math.radians(lat2 - lat1)
+    dlam = math.radians(lon2 - lon1)
+    a = math.sin(dphi / 2.0) ** 2 + math.cos(phi1) * math.cos(phi2) * math.sin(dlam / 2.0) ** 2
+    return 2.0 * EARTH_RADIUS_KM * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))
+
+
+def nearest_corridor_waypoint(lat: float, lon: float) -> tuple[dict[str, Any], float]:
+    """Return (waypoint_dict, distance_km) for the nearest Yamuna Expressway waypoint."""
+    best_wp = CORRIDOR_WAYPOINTS[0]
+    best_dist = haversine_km(lat, lon, best_wp["lat"], best_wp["lon"])
+    for wp in CORRIDOR_WAYPOINTS[1:]:
+        d = haversine_km(lat, lon, wp["lat"], wp["lon"])
+        if d < best_dist:
+            best_wp = wp
+            best_dist = d
+    return best_wp, best_dist
+
+
+def _parse_json_visib_sm(json_visib_sm: float | str | None) -> MetarVisibility:
+    if json_visib_sm is None:
+        return MetarVisibility(None, False, False, "MISSING", "unknown", None)
+    if isinstance(json_visib_sm, bool):
+        return MetarVisibility(None, False, False, "INVALID", "unknown", str(json_visib_sm))
+    if isinstance(json_visib_sm, str):
+        raw = json_visib_sm.strip()
+        if not raw:
+            return MetarVisibility(None, False, False, "MISSING", "unknown", None)
+        is_lb = raw.endswith("+")
+        num_str = raw[:-1] if is_lb else raw
+        try:
+            sm = float(num_str)
+        except ValueError:
+            return MetarVisibility(None, False, False, "INVALID", "sm", raw)
+        if not math.isfinite(sm) or sm < 0.0:
+            return MetarVisibility(None, False, False, "INVALID", "sm", raw)
+        return MetarVisibility(
+            visibility_m=sm * METRES_PER_STATUTE_MILE,
+            is_lower_bound=is_lb,
+            is_upper_bound=False,
+            qualifier="GREATER_OR_EQUAL" if is_lb else "JSON_SM_FALLBACK",
+            source_unit="sm",
+            raw_token=raw,
+        )
+    if isinstance(json_visib_sm, int | float):
+        sm = float(json_visib_sm)
+        if not math.isfinite(sm) or sm < 0.0:
+            return MetarVisibility(None, False, False, "INVALID", "sm", str(json_visib_sm))
+        return MetarVisibility(
+            visibility_m=sm * METRES_PER_STATUTE_MILE,
+            is_lower_bound=False,
+            is_upper_bound=False,
+            qualifier="JSON_SM_FALLBACK",
+            source_unit="sm",
+            raw_token=str(json_visib_sm),
+        )
+    return MetarVisibility(None, False, False, "INVALID", "unknown", str(json_visib_sm))
+
+
+def parse_metar_visibility(
+    raw_ob: str | None, json_visib_sm: float | str | None = None
+) -> MetarVisibility:
+    """Parse prevailing visibility from raw METAR text.
+
+    Strictly excludes:
+    - Runway visual range (Rxx/xxxx)
+    - Trend forecast sections (BECMG, TEMPO, FM, PROB, NOSIG, INTER)
+    - Remarks section (RMK)
+    """
+    if not raw_ob or not isinstance(raw_ob, str) or not raw_ob.strip():
+        return _parse_json_visib_sm(json_visib_sm)
+
+    tokens = raw_ob.strip().split()
+    current_tokens: list[str] = []
+    for tok in tokens:
+        if _TREND_OR_REMARK_RE.match(tok):
+            break
+        current_tokens.append(tok)
+
+    # Skip leading header tokens until past wind (or station+time if wind missing)
+    idx = 0
+    if idx < len(current_tokens) and current_tokens[idx] in {"METAR", "SPECI"}:
+        idx += 1
+    if idx < len(current_tokens) and _STATION_RE.match(current_tokens[idx]):
+        idx += 1
+    if idx < len(current_tokens) and _OBS_TIME_RE.match(current_tokens[idx]):
+        idx += 1
+    while idx < len(current_tokens) and current_tokens[idx] in {"AUTO", "COR"}:
+        idx += 1
+    if idx < len(current_tokens) and current_tokens[idx] == "NIL":
+        return MetarVisibility(None, False, False, "MISSING_NIL", "unknown", "NIL")
+    if idx < len(current_tokens) and _WIND_RE.match(current_tokens[idx]):
+        idx += 1
+    if idx < len(current_tokens) and _WIND_VAR_RE.match(current_tokens[idx]):
+        idx += 1
+
+    prevailing: MetarVisibility | None = None
+    dir_vis_m: float | None = None
+    dir_tok: str | None = None
+
+    while idx < len(current_tokens):
+        tok = current_tokens[idx]
+        # Stop once we reach temperature/dewpoint or altimeter groups
+        if _TEMP_DEW_RE.match(tok) or _ALTIMETER_RE.match(tok):
+            break
+        # Strictly exclude Runway Visual Range
+        if _RVR_RE.match(tok):
+            idx += 1
+            continue
+
+        if tok == "CAVOK":
+            prevailing = MetarVisibility(
+                visibility_m=10000.0,
+                is_lower_bound=True,
+                is_upper_bound=False,
+                qualifier="CAVOK",
+                source_unit="m",
+                raw_token="CAVOK",
+            )
+            idx += 1
+            continue
+
+        if tok == "////":
+            if prevailing is None:
+                prevailing = MetarVisibility(None, False, False, "MISSING", "m", "////")
+            idx += 1
+            continue
+
+        # Whole + fractional statute miles, e.g. "1 1/2SM"
+        if (
+            prevailing is None
+            and _WHOLE_INT_RE.match(tok)
+            and idx + 1 < len(current_tokens)
+            and _FRAC_SM_RE.match(current_tokens[idx + 1])
+        ):
+            frac_str = _FRAC_SM_RE.match(current_tokens[idx + 1]).group(1)  # type: ignore[union-attr]
+            sm_val = float(int(tok) + Fraction(frac_str))
+            prevailing = MetarVisibility(
+                visibility_m=sm_val * METRES_PER_STATUTE_MILE,
+                is_lower_bound=False,
+                is_upper_bound=False,
+                qualifier="EXACT",
+                source_unit="sm",
+                raw_token=f"{tok} {current_tokens[idx + 1]}",
+            )
+            idx += 2
+            continue
+
+        # Single-token statute miles, e.g. "1/2SM", "M1/4SM", "P6SM", "10SM"
+        sm_match = _SM_SINGLE_RE.match(tok)
+        if sm_match and prevailing is None:
+            prefix, num_part = sm_match.group(1), sm_match.group(2)
+            sm_val = float(Fraction(num_part)) if "/" in num_part else float(num_part)
+            is_lb = prefix == "P"
+            is_ub = prefix == "M"
+            qual = "GREATER_THAN" if is_lb else ("LESS_THAN" if is_ub else "EXACT")
+            prevailing = MetarVisibility(
+                visibility_m=sm_val * METRES_PER_STATUTE_MILE,
+                is_lower_bound=is_lb,
+                is_upper_bound=is_ub,
+                qualifier=qual,
+                source_unit="sm",
+                raw_token=tok,
+            )
+            idx += 1
+            continue
+
+        # Directional metric visibility, e.g. "1200NE", "0800S", "2000NDV"
+        dir_match = _DIRECTIONAL_RE.match(tok)
+        if dir_match:
+            val_m = float(int(dir_match.group(1)))
+            direction = dir_match.group(2)
+            if direction == "NDV" and prevailing is None:
+                prevailing = MetarVisibility(
+                    visibility_m=10000.0 if dir_match.group(1) == "9999" else val_m,
+                    is_lower_bound=dir_match.group(1) == "9999",
+                    is_upper_bound=False,
+                    qualifier="NDV_LOWER_BOUND" if dir_match.group(1) == "9999" else "NDV",
+                    source_unit="m",
+                    raw_token=tok,
+                )
+            else:
+                if dir_vis_m is None or val_m < dir_vis_m:
+                    dir_vis_m = val_m
+                    dir_tok = tok
+            idx += 1
+            continue
+
+        # 4-digit ICAO metric prevailing visibility, e.g. "3200", "1800", "9999", "0050"
+        m4 = _METRIC_4_RE.match(tok)
+        if m4 and prevailing is None:
+            digits = m4.group(1)
+            if digits == "9999":
+                prevailing = MetarVisibility(
+                    visibility_m=10000.0,
+                    is_lower_bound=True,
+                    is_upper_bound=False,
+                    qualifier="9999_GREATER_OR_EQUAL_10KM",
+                    source_unit="m",
+                    raw_token=digits,
+                )
+            elif digits == "0000":
+                prevailing = MetarVisibility(
+                    visibility_m=0.0,
+                    is_lower_bound=False,
+                    is_upper_bound=True,
+                    qualifier="LESS_THAN_50M",
+                    source_unit="m",
+                    raw_token=digits,
+                )
+            else:
+                prevailing = MetarVisibility(
+                    visibility_m=float(int(digits)),
+                    is_lower_bound=False,
+                    is_upper_bound=False,
+                    qualifier="EXACT",
+                    source_unit="m",
+                    raw_token=digits,
+                )
+            idx += 1
+            continue
+
+        idx += 1
+
+    if prevailing is not None:
+        return MetarVisibility(
+            visibility_m=prevailing.visibility_m,
+            is_lower_bound=prevailing.is_lower_bound,
+            is_upper_bound=prevailing.is_upper_bound,
+            qualifier=prevailing.qualifier,
+            source_unit=prevailing.source_unit,
+            raw_token=prevailing.raw_token,
+            directional_visibility_m=dir_vis_m,
+            directional_token=dir_tok,
+        )
+
+    return _parse_json_visib_sm(json_visib_sm)
+
+
+def _parse_utc_timestamp(value: Any) -> datetime:
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        return datetime.fromtimestamp(float(value), tz=UTC)
+    if isinstance(value, str) and value.strip():
+        text = value.strip()
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        dt = datetime.fromisoformat(text)
+        return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+    raise ValueError(f"Unsupported UTC timestamp value: {value!r}")
+
+
+def normalize_awc_metar_record(
+    record: dict[str, Any],
+    *,
+    source_url: str,
+    provenance: str = PROVENANCE_LIVE_OBSERVATION,
+) -> NormalizedObservation:
+    """Normalize a single Aviation Weather Center JSON METAR record."""
+    if provenance not in VALID_PROVENANCES:
+        raise ValueError(f"Invalid provenance: {provenance!r}")
+    icao = str(record["icaoId"]).strip().upper()
+    name = str(record.get("name") or icao)
+    lat = float(record["lat"])
+    lon = float(record["lon"])
+    obs_ts = record.get("obsTime") if record.get("obsTime") is not None else record["reportTime"]
+    observed_at_utc = _parse_utc_timestamp(obs_ts)
+    raw_ob = str(record.get("rawOb") or "")
+    vis = parse_metar_visibility(raw_ob, record.get("visib"))
+    wp, dist_km = nearest_corridor_waypoint(lat, lon)
+    return NormalizedObservation(
+        station_icao=icao,
+        station_name=name,
+        lat=lat,
+        lon=lon,
+        nearest_waypoint_id=wp["id"],
+        nearest_waypoint_name=wp["name"],
+        distance_to_corridor_km=dist_km,
+        observed_at_utc=observed_at_utc,
+        visibility=vis,
+        raw_metar=raw_ob,
+        source_url=source_url,
+        provenance=provenance,
+    )
+
+
+def normalize_open_meteo_current(
+    payload: dict[str, Any],
+    *,
+    waypoint_id: str,
+    waypoint_name: str,
+    source_url: str,
+    provenance: str = PROVENANCE_LIVE_FORECAST,
+) -> NormalizedForecastPoint:
+    """Normalize the `current` block of an Open-Meteo response."""
+    if provenance not in VALID_PROVENANCES:
+        raise ValueError(f"Invalid provenance: {provenance!r}")
+    current = payload.get("current")
+    if not isinstance(current, dict) or "time" not in current:
+        raise ValueError("Open-Meteo payload missing valid 'current' block")
+
+    def _opt_float(val: Any) -> float | None:
+        if val is None or isinstance(val, bool):
+            return None
+        f = float(val)
+        return f if math.isfinite(f) else None
+
+    vis = _opt_float(current.get("visibility"))
+    if vis is not None and vis < 0.0:
+        vis = None
+
+    return NormalizedForecastPoint(
+        waypoint_id=waypoint_id,
+        waypoint_name=waypoint_name,
+        lat=float(payload["latitude"]),
+        lon=float(payload["longitude"]),
+        valid_at_utc=_parse_utc_timestamp(current["time"]),
+        visibility_m=vis,
+        temperature_c=_opt_float(current.get("temperature_2m")),
+        dew_point_c=_opt_float(current.get("dew_point_2m")),
+        relative_humidity_pct=_opt_float(current.get("relative_humidity_2m")),
+        wind_speed_kmh=_opt_float(current.get("wind_speed_10m")),
+        source_url=source_url,
+        provenance=provenance,
+    )
+
+
+def build_simulated_40m_scenario(
+    reference_time_utc: datetime,
+) -> tuple[list[NormalizedObservation], list[NormalizedForecastPoint]]:
+    """Build a clearly labeled SIMULATED_TEST 40-metre dense-fog scenario.
+
+    Explicitly separated from LIVE_OBSERVATION and HISTORICAL_REPLAY data.
+    """
+    ref = (
+        reference_time_utc.replace(tzinfo=UTC)
+        if reference_time_utc.tzinfo is None
+        else reference_time_utc.astimezone(UTC)
+    )
+    obs = [
+        NormalizedObservation(
+            station_icao="VIDP",
+            station_name="Delhi/Indira Gandhi Intl (SIMULATED_TEST)",
+            lat=28.5562,
+            lon=77.1000,
+            nearest_waypoint_id="noida",
+            nearest_waypoint_name="Noida Zero Point",
+            distance_to_corridor_km=haversine_km(28.5562, 77.1000, 28.5355, 77.3910),
+            observed_at_utc=ref,
+            visibility=MetarVisibility(
+                visibility_m=40.0,
+                is_lower_bound=False,
+                is_upper_bound=False,
+                qualifier="SIMULATED_40M",
+                source_unit="m",
+                raw_token="0040",
+            ),
+            raw_metar="SIMULATED_TEST VIDP 0040 FG",
+            source_url="simulated://foggate/40m-dense-fog",
+            provenance=PROVENANCE_SIMULATED_TEST,
+        ),
+        NormalizedObservation(
+            station_icao="VIAG",
+            station_name="Agra Airport (SIMULATED_TEST)",
+            lat=27.1558,
+            lon=77.9609,
+            nearest_waypoint_id="agra",
+            nearest_waypoint_name="Agra Kuberpur",
+            distance_to_corridor_km=haversine_km(27.1558, 77.9609, 27.1767, 78.0081),
+            observed_at_utc=ref,
+            visibility=MetarVisibility(
+                visibility_m=50.0,
+                is_lower_bound=False,
+                is_upper_bound=False,
+                qualifier="SIMULATED_50M",
+                source_unit="m",
+                raw_token="0050",
+            ),
+            raw_metar="SIMULATED_TEST VIAG 0050 FG",
+            source_url="simulated://foggate/40m-dense-fog",
+            provenance=PROVENANCE_SIMULATED_TEST,
+        ),
+    ]
+    forecasts = [
+        NormalizedForecastPoint(
+            waypoint_id=wp["id"],
+            waypoint_name=wp["name"],
+            lat=wp["lat"],
+            lon=wp["lon"],
+            valid_at_utc=ref,
+            visibility_m=40.0,
+            temperature_c=6.0,
+            dew_point_c=5.8,
+            relative_humidity_pct=98.0,
+            wind_speed_kmh=2.0,
+            source_url="simulated://foggate/40m-dense-fog",
+            provenance=PROVENANCE_SIMULATED_TEST,
+        )
+        for wp in CORRIDOR_WAYPOINTS
+    ]
+    return obs, forecasts
+
+
+def fetch_awc_metar(
+    station_ids: tuple[str, ...] = ("VIDP", "VIAG"),
+    *,
+    timeout_s: float = 10.0,
+) -> tuple[list[NormalizedObservation], str | None]:
+    """Fetch and normalize live METAR observations from Aviation Weather Center."""
+    url = "https://aviationweather.gov/api/data/metar"
+    try:
+        resp = requests.get(
+            url,
+            params={"ids": ",".join(station_ids), "format": "json"},
+            headers={"User-Agent": "FogGate-WinterHacks2026/0.1", "Accept": "application/json"},
+            timeout=timeout_s,
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+        if not isinstance(payload, list):
+            return [], "Unexpected non-list METAR payload"
+        observations = [
+            normalize_awc_metar_record(
+                rec, source_url=resp.url, provenance=PROVENANCE_LIVE_OBSERVATION
+            )
+            for rec in payload
+        ]
+        return observations, None
+    except Exception as exc:
+        return [], f"{type(exc).__name__}: {exc}"

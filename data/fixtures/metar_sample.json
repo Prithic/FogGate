@@ -1,0 +1,22 @@
+[
+  {
+    "icaoId": "VIDP",
+    "name": "Delhi/Indira Gandhi Intl, DL, IN",
+    "lat": 28.5562,
+    "lon": 77.1,
+    "obsTime": 1797615000,
+    "reportTime": "2026-12-18T17:30:00.000Z",
+    "visib": 1.99,
+    "rawOb": "METAR VIDP 181730Z VRB02KT 3200 HZ NSC 13/06 Q1021 NOSIG"
+  },
+  {
+    "icaoId": "VIAG",
+    "name": "Agra Airport, UP, IN",
+    "lat": 27.1558,
+    "lon": 77.9609,
+    "obsTime": 1797611400,
+    "reportTime": "2026-12-18T16:30:00.000Z",
+    "visib": 1.12,
+    "rawOb": "METAR VIAG 181630Z VRB01KT 1800 R05/P2000 BR FEW250 11/09 Q1020 BECMG 1500"
+  }
+]
