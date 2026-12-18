@@ -1,0 +1,449 @@
+{
+  "probed_at_utc": "2026-12-18T17:36:47.491234+00:00",
+  "aviation_weather_center": {
+    "api_data_metar": {
+      "url": "https://aviationweather.gov/api/data/metar?ids=VIDP%2CVIAG&format=json",
+      "status_code": 200,
+      "elapsed_ms": 480.3,
+      "content_type": "application/json; charset=utf-8",
+      "ok": true,
+      "json_type": "list",
+      "record_count": 2,
+      "sample_keys": [
+        "altim",
+        "clouds",
+        "cover",
+        "dewp",
+        "elev",
+        "fltCat",
+        "icaoId",
+        "lat",
+        "lon",
+        "metarType",
+        "name",
+        "obsTime",
+        "qcField",
+        "rawOb",
+        "receiptTime",
+        "reportTime",
+        "temp",
+        "visib",
+        "wdir",
+        "wspd",
+        "wxString"
+      ],
+      "records": [
+        {
+          "icaoId": "VIDP",
+          "receiptTime": "2026-12-18T17:32:20.334Z",
+          "obsTime": 1797615000,
+          "reportTime": "2026-12-18T17:30:00.000Z",
+          "temp": 13,
+          "dewp": 6,
+          "wdir": "VRB",
+          "wspd": 2,
+          "visib": 1.99,
+          "altim": 1021,
+          "qcField": 16,
+          "wxString": "HZ",
+          "metarType": "METAR",
+          "rawOb": "METAR VIDP 181730Z VRB02KT 3200 HZ NSC 13/06 Q1021 NOSIG",
+          "lat": 28.567,
+          "lon": 77.117,
+          "elev": 236,
+          "name": "New Delhi/Gandhi Intl, DL, IN",
+          "cover": "CLR",
+          "clouds": [],
+          "fltCat": "IFR"
+        },
+        {
+          "icaoId": "VIAG",
+          "receiptTime": "2026-12-18T16:56:49.240Z",
+          "obsTime": 1797611400,
+          "reportTime": "2026-12-18T16:30:00.000Z",
+          "temp": 11,
+          "dewp": 9,
+          "wdir": "VRB",
+          "wspd": 1,
+          "visib": 1.12,
+          "altim": 1020,
+          "qcField": 0,
+          "wxString": "BR",
+          "metarType": "METAR",
+          "rawOb": "METAR VIAG 181630Z VRB01KT 1800 R05/P2000 BR FEW250 11/09 Q1020 BECMG 1500",
+          "lat": 27.156,
+          "lon": 77.961,
+          "elev": 159,
+          "name": "Agra Intl, UP, IN",
+          "cover": "FEW",
+          "clouds": [
+            {
+              "cover": "FEW",
+              "base": 25000
+            }
+          ],
+          "fltCat": "IFR"
+        }
+      ]
+    },
+    "api_site_metar": {
+      "url": "https://aviationweather.gov/api/site/metar?ids=VIDP%2CVIAG&format=json",
+      "status_code": 200,
+      "elapsed_ms": 413.7,
+      "content_type": "application/json; charset=utf-8",
+      "ok": true,
+      "json_type": "list",
+      "record_count": 2,
+      "sample_keys": [
+        "altim",
+        "clouds",
+        "cover",
+        "dewp",
+        "elev",
+        "fltCat",
+        "icaoId",
+        "lat",
+        "lon",
+        "metarType",
+        "name",
+        "obsTime",
+        "qcField",
+        "rawOb",
+        "receiptTime",
+        "reportTime",
+        "temp",
+        "visib",
+        "wdir",
+        "wspd",
+        "wxString"
+      ],
+      "records": [
+        {
+          "icaoId": "VIAG",
+          "receiptTime": "2026-12-18T16:56:49.240Z",
+          "obsTime": 1797611400,
+          "reportTime": "2026-12-18T16:30:00.000Z",
+          "temp": 11,
+          "dewp": 9,
+          "wdir": "VRB",
+          "wspd": 1,
+          "visib": 1.12,
+          "altim": 1020,
+          "qcField": 0,
+          "wxString": "BR",
+          "metarType": "METAR",
+          "rawOb": "METAR VIAG 181630Z VRB01KT 1800 R05/P2000 BR FEW250 11/09 Q1020 BECMG 1500",
+          "lat": 27.156,
+          "lon": 77.961,
+          "elev": 159,
+          "name": "Agra Intl, UP, IN",
+          "cover": "FEW",
+          "clouds": [
+            {
+              "cover": "FEW",
+              "base": 25000
+            }
+          ],
+          "fltCat": "IFR"
+        },
+        {
+          "icaoId": "VIDP",
+          "receiptTime": "2026-12-18T17:32:20.334Z",
+          "obsTime": 1797615000,
+          "reportTime": "2026-12-18T17:30:00.000Z",
+          "temp": 13,
+          "dewp": 6,
+          "wdir": "VRB",
+          "wspd": 2,
+          "visib": 1.99,
+          "altim": 1021,
+          "qcField": 16,
+          "wxString": "HZ",
+          "metarType": "METAR",
+          "rawOb": "METAR VIDP 181730Z VRB02KT 3200 HZ NSC 13/06 Q1021 NOSIG",
+          "lat": 28.567,
+          "lon": 77.117,
+          "elev": 236,
+          "name": "New Delhi/Gandhi Intl, DL, IN",
+          "cover": "CLR",
+          "clouds": [],
+          "fltCat": "IFR"
+        }
+      ]
+    }
+  },
+  "open_meteo_forecast": {
+    "Noida_Zero_Point": {
+      "url": "https://api.open-meteo.com/v1/forecast?latitude=28.5355&longitude=77.391&current=visibility%2Ctemperature_2m%2Cdew_point_2m%2Crelative_humidity_2m%2Cwind_speed_10m&hourly=visibility%2Ctemperature_2m%2Cdew_point_2m%2Crelative_humidity_2m%2Cwind_speed_10m&forecast_days=2&timezone=UTC",
+      "status_code": 200,
+      "elapsed_ms": 1280.8,
+      "content_type": "application/json; charset=utf-8",
+      "ok": true,
+      "json_type": "dict",
+      "top_level_keys": [
+        "current",
+        "current_units",
+        "elevation",
+        "generationtime_ms",
+        "hourly",
+        "hourly_units",
+        "latitude",
+        "longitude",
+        "timezone",
+        "timezone_abbreviation",
+        "utc_offset_seconds"
+      ],
+      "latitude": 28.50615,
+      "longitude": 77.40614,
+      "timezone": "GMT",
+      "elevation": 200.0,
+      "current_units": {
+        "time": "iso8601",
+        "interval": "seconds",
+        "visibility": "m",
+        "temperature_2m": "\u00b0C",
+        "dew_point_2m": "\u00b0C",
+        "relative_humidity_2m": "%",
+        "wind_speed_10m": "km/h"
+      },
+      "current": {
+        "time": "2026-12-18T17:30",
+        "interval": 900,
+        "visibility": 6860.0,
+        "temperature_2m": 11.5,
+        "dew_point_2m": 7.3,
+        "relative_humidity_2m": 76,
+        "wind_speed_10m": 4.8
+      },
+      "hourly_units": {
+        "time": "iso8601",
+        "visibility": "m",
+        "temperature_2m": "\u00b0C",
+        "dew_point_2m": "\u00b0C",
+        "relative_humidity_2m": "%",
+        "wind_speed_10m": "km/h"
+      },
+      "hourly_count": 48,
+      "hourly_time_range": [
+        "2026-12-18T00:00",
+        "2026-12-19T23:00"
+      ],
+      "hourly_sample_first_3": {
+        "time": [
+          "2026-12-18T00:00",
+          "2026-12-18T01:00",
+          "2026-12-18T02:00"
+        ],
+        "visibility": [
+          6180.0,
+          6180.0,
+          6180.0
+        ],
+        "temperature_2m": [
+          9.9,
+          9.3,
+          9.3
+        ],
+        "dew_point_2m": [
+          7.1,
+          6.9,
+          6.7
+        ],
+        "relative_humidity_2m": [
+          83,
+          85,
+          84
+        ],
+        "wind_speed_10m": [
+          9.0,
+          8.1,
+          8.2
+        ]
+      },
+      "hourly_null_counts": {
+        "time": 0,
+        "visibility": 0,
+        "temperature_2m": 0,
+        "dew_point_2m": 0,
+        "relative_humidity_2m": 0,
+        "wind_speed_10m": 0
+      }
+    },
+    "Agra_Kuberpur": {
+      "url": "https://api.open-meteo.com/v1/forecast?latitude=27.1767&longitude=78.0081&current=visibility%2Ctemperature_2m%2Cdew_point_2m%2Crelative_humidity_2m%2Cwind_speed_10m&hourly=visibility%2Ctemperature_2m%2Cdew_point_2m%2Crelative_humidity_2m%2Cwind_speed_10m&forecast_days=2&timezone=UTC",
+      "status_code": 200,
+      "elapsed_ms": 1112.8,
+      "content_type": "application/json; charset=utf-8",
+      "ok": true,
+      "json_type": "dict",
+      "top_level_keys": [
+        "current",
+        "current_units",
+        "elevation",
+        "generationtime_ms",
+        "hourly",
+        "hourly_units",
+        "latitude",
+        "longitude",
+        "timezone",
+        "timezone_abbreviation",
+        "utc_offset_seconds"
+      ],
+      "latitude": 27.170473,
+      "longitude": 77.973274,
+      "timezone": "GMT",
+      "elevation": 170.0,
+      "current_units": {
+        "time": "iso8601",
+        "interval": "seconds",
+        "visibility": "m",
+        "temperature_2m": "\u00b0C",
+        "dew_point_2m": "\u00b0C",
+        "relative_humidity_2m": "%",
+        "wind_speed_10m": "km/h"
+      },
+      "current": {
+        "time": "2026-12-18T17:30",
+        "interval": 900,
+        "visibility": 6080.0,
+        "temperature_2m": 12.7,
+        "dew_point_2m": 9.0,
+        "relative_humidity_2m": 78,
+        "wind_speed_10m": 5.5
+      },
+      "hourly_units": {
+        "time": "iso8601",
+        "visibility": "m",
+        "temperature_2m": "\u00b0C",
+        "dew_point_2m": "\u00b0C",
+        "relative_humidity_2m": "%",
+        "wind_speed_10m": "km/h"
+      },
+      "hourly_count": 48,
+      "hourly_time_range": [
+        "2026-12-18T00:00",
+        "2026-12-19T23:00"
+      ],
+      "hourly_sample_first_3": {
+        "time": [
+          "2026-12-18T00:00",
+          "2026-12-18T01:00",
+          "2026-12-18T02:00"
+        ],
+        "visibility": [
+          5460.0,
+          5440.0,
+          5400.0
+        ],
+        "temperature_2m": [
+          9.5,
+          9.2,
+          9.2
+        ],
+        "dew_point_2m": [
+          7.1,
+          7.0,
+          7.0
+        ],
+        "relative_humidity_2m": [
+          85,
+          86,
+          86
+        ],
+        "wind_speed_10m": [
+          9.4,
+          9.1,
+          9.0
+        ]
+      },
+      "hourly_null_counts": {
+        "time": 0,
+        "visibility": 0,
+        "temperature_2m": 0,
+        "dew_point_2m": 0,
+        "relative_humidity_2m": 0,
+        "wind_speed_10m": 0
+      }
+    }
+  },
+  "open_meteo_historical_forecast": {
+    "VIDP": {
+      "url": "https://historical-forecast-api.open-meteo.com/v1/forecast?latitude=28.5562&longitude=77.1&start_date=2026-12-16&end_date=2026-12-17&hourly=visibility%2Ctemperature_2m%2Cdew_point_2m%2Crelative_humidity_2m%2Cwind_speed_10m&timezone=UTC",
+      "status_code": 200,
+      "elapsed_ms": 914.4,
+      "content_type": "application/json; charset=utf-8",
+      "ok": true,
+      "json_type": "dict",
+      "top_level_keys": [
+        "elevation",
+        "generationtime_ms",
+        "hourly",
+        "hourly_units",
+        "latitude",
+        "longitude",
+        "timezone",
+        "timezone_abbreviation",
+        "utc_offset_seconds"
+      ],
+      "latitude": 28.576448,
+      "longitude": 77.08428,
+      "timezone": "GMT",
+      "elevation": 236.0,
+      "current_units": null,
+      "current": null,
+      "hourly_units": {
+        "time": "iso8601",
+        "visibility": "m",
+        "temperature_2m": "\u00b0C",
+        "dew_point_2m": "\u00b0C",
+        "relative_humidity_2m": "%",
+        "wind_speed_10m": "km/h"
+      },
+      "hourly_count": 48,
+      "hourly_time_range": [
+        "2026-12-16T00:00",
+        "2026-12-17T23:00"
+      ],
+      "hourly_sample_first_3": {
+        "time": [
+          "2026-12-16T00:00",
+          "2026-12-16T01:00",
+          "2026-12-16T02:00"
+        ],
+        "visibility": [
+          6800.0,
+          6800.0,
+          6800.0
+        ],
+        "temperature_2m": [
+          9.6,
+          9.0,
+          8.8
+        ],
+        "dew_point_2m": [
+          5.3,
+          5.0,
+          5.0
+        ],
+        "relative_humidity_2m": [
+          75,
+          76,
+          77
+        ],
+        "wind_speed_10m": [
+          0.9,
+          0.7,
+          1.9
+        ]
+      },
+      "hourly_null_counts": {
+        "time": 0,
+        "visibility": 0,
+        "temperature_2m": 0,
+        "dew_point_2m": 0,
+        "relative_humidity_2m": 0,
+        "wind_speed_10m": 0
+      }
+    }
+  }
+}

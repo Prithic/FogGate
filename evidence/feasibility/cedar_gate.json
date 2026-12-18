@@ -1,0 +1,115 @@
+{
+  "executed_at_utc": "2026-12-18T17:37:42.983340+00:00",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "python_version": "3.12.13 (main, Mar 24 2026, 22:57:53) [MSC v.1944 64 bit (AMD64)]",
+  "cedarpy_version": "4.12.2",
+  "policy_file": "policies\\departure.cedar",
+  "all_passed": true,
+  "cases": [
+    {
+      "case": "hold_matching_version",
+      "expected_allowed": true,
+      "actual_allowed": true,
+      "passed": true,
+      "decision": "Decision.Allow",
+      "determining_policies": [
+        "policy2"
+      ],
+      "errors": []
+    },
+    {
+      "case": "hold_stale_version_denied",
+      "expected_allowed": false,
+      "actual_allowed": false,
+      "passed": true,
+      "decision": "Decision.Deny",
+      "determining_policies": [
+        "policy0"
+      ],
+      "errors": []
+    },
+    {
+      "case": "review_denied_when_stale",
+      "expected_allowed": false,
+      "actual_allowed": false,
+      "passed": true,
+      "decision": "Decision.Deny",
+      "determining_policies": [
+        "policy1"
+      ],
+      "errors": []
+    },
+    {
+      "case": "review_denied_when_offline",
+      "expected_allowed": false,
+      "actual_allowed": false,
+      "passed": true,
+      "decision": "Decision.Deny",
+      "determining_policies": [
+        "policy1"
+      ],
+      "errors": []
+    },
+    {
+      "case": "review_denied_when_high_risk",
+      "expected_allowed": false,
+      "actual_allowed": false,
+      "passed": true,
+      "decision": "Decision.Deny",
+      "determining_policies": [
+        "policy1"
+      ],
+      "errors": []
+    },
+    {
+      "case": "review_permitted_when_fresh_online_lower_risk",
+      "expected_allowed": true,
+      "actual_allowed": true,
+      "passed": true,
+      "decision": "Decision.Allow",
+      "determining_policies": [
+        "policy4"
+      ],
+      "errors": []
+    },
+    {
+      "case": "default_deny_unknown_action",
+      "expected_allowed": false,
+      "actual_allowed": false,
+      "passed": true,
+      "decision": "Decision.Deny",
+      "determining_policies": [],
+      "errors": []
+    },
+    {
+      "case": "apply_evaluation_permitted_for_system",
+      "expected_allowed": true,
+      "actual_allowed": true,
+      "passed": true,
+      "decision": "Decision.Allow",
+      "determining_policies": [
+        "policy5"
+      ],
+      "errors": []
+    },
+    {
+      "case": "apply_evaluation_denied_for_dispatcher",
+      "expected_allowed": false,
+      "actual_allowed": false,
+      "passed": true,
+      "decision": "Decision.Deny",
+      "determining_policies": [],
+      "errors": []
+    },
+    {
+      "case": "malformed_policy_fails_closed",
+      "expected_allowed": false,
+      "actual_allowed": false,
+      "passed": true,
+      "decision": "Decision.NoDecision",
+      "errors": [
+        "policy parse errors:\nunexpected token `SYNTAX`"
+      ]
+    }
+  ]
+}
