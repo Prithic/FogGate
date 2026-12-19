@@ -1,0 +1,85 @@
+{
+  "executed_at_utc": "2026-12-19T17:38:20.510658+00:00",
+  "api_base": "http://127.0.0.1:8080",
+  "scenarios": {
+    "scenario_1_live_weather": {
+      "status_code": 200,
+      "connectivity": "OFFLINE",
+      "freshness": "FRESH",
+      "risk": "INSUFFICIENT_EVIDENCE",
+      "observation_count": 2,
+      "forecast_count": 1,
+      "covered_forecast_waypoints": [
+        "jewar"
+      ],
+      "missing_forecast_waypoints": [
+        "noida",
+        "mathura",
+        "agra"
+      ],
+      "source_failures": [
+        "AWC METAR fetch failed: ConnectionError: ('Connection aborted.', RemoteDisconnected('Remote end closed connection without response'))",
+        "Open-Meteo[noida] failed: ReadTimeout: HTTPSConnectionPool(host='api.open-meteo.com', port=443): Read timed out. (read timeout=10.0)",
+        "Open-Meteo[mathura] failed: ReadTimeout: HTTPSConnectionPool(host='api.open-meteo.com', port=443): Read timed out. (read timeout=10.0)",
+        "Open-Meteo[agra] failed: ReadTimeout: HTTPSConnectionPool(host='api.open-meteo.com', port=443): Read timed out. (read timeout=10.0)"
+      ],
+      "storage_backend": "extenddb_1_0",
+      "passed": true
+    },
+    "scenario_2_simulated_40m_fog": {
+      "status_code": 200,
+      "damp_stopping_distance_m": 115.29,
+      "visibility_margin_m": -75.29,
+      "trip_id": "trip-56770697",
+      "create_status": 201,
+      "evaluate_status": 200,
+      "evaluated_risk": "HIGH_RISK",
+      "review_status": 403,
+      "review_error_code": "POLICY_DENIED",
+      "review_determining_policies": [
+        "policy2"
+      ],
+      "passed": true
+    },
+    "scenario_3_transactional_concurrency": {
+      "race_status": 200,
+      "target_version": 2,
+      "final_version": 3,
+      "outcomes": {
+        "conditional_conflict": 19,
+        "committed": 1
+      },
+      "storage_backend": "extenddb_1_0",
+      "storage_is_persistent": true,
+      "stale_ack_status": 403,
+      "stale_ack_error_code": "POLICY_DENIED",
+      "audit_count": 3,
+      "passed": true
+    },
+    "scenario_4_durable_idempotency": {
+      "create_replay_same_trip_id": true,
+      "create_replay_flag": true,
+      "ack_first_version": 4,
+      "ack_replay_flag": true,
+      "ack_replay_version": 4,
+      "audit_count_unchanged_at_4": true,
+      "passed": true
+    },
+    "scenario_5_restart_persistence": {
+      "trip_status_after_restart": 200,
+      "trip_version_after_restart": 4,
+      "trip_decision_after_restart": "HELD",
+      "audit_count_after_restart": 4,
+      "passed": true
+    }
+  },
+  "health": {
+    "status_code": 200,
+    "body": {
+      "status": "ok",
+      "storage_backend": "extenddb_1_0",
+      "storage_is_persistent": true
+    }
+  },
+  "all_passed": true
+}
