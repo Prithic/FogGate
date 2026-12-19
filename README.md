@@ -6,15 +6,20 @@ Physics-informed fog-risk assessment and fail-closed departure decision-support 
 
 > **Safety notice:** FogGate is an **experimental decision-support prototype**, never a certified traffic-safety system, navigation service, or authorization to travel. Airport METAR observations (`VIDP`, `VIAG`) are proxies, not expressway ground truth; Open-Meteo outputs are gridded NWP estimates. No output should be interpreted as a guaranteed safe speed or safe departure window.
 
+![FogGate Crisis Workspace running against AWS ExtendDB 1.0](docs/assets/crisis-workspace.png)
+
+*Live browser capture of FogGate running against local AWS ExtendDB 1.0 (`PERSISTENT · extenddb_1_0`) showing honest fail-closed behavior (`INSUFFICIENT_EVIDENCE` / `CONN: DEGRADED`) when upstream Open-Meteo requests timed out while live METAR (`VIDP 2800 m`, `VIAG 1500 m`) remained available.*
+
 ## Verified Capabilities & Measured Evidence
 
 | Proof Area | Verified Result | Evidence |
 | --- | --- | --- |
-| **Stopping-Distance Physics** | 44/44 numerical, Citardauq inverse-quadratic, monotonicity, and NaN/Inf/edge-case tests passing (`75 km/h` → `62.85 m` dry, `115.29 m` damp; `40 m` fog → `-75.29 m` deficit). | `tests/test_physics.py` |
-| **METAR & Open-Meteo Evidence Engine** | Prevailing visibility parser excluding RVR (`R05/P2000`), trends (`BECMG`/`TEMPO`), and `RMK`; 4-waypoint Open-Meteo ingestion; 90-min freshness & action-time expiry; fail-closed spatial uncertainty. | `tests/test_weather.py`, `tests/test_evidence.py`, `evidence/feasibility/weather_feeds_probe.json` |
-| **Cedar Policy Guardrails** | `cedarpy==4.12.2` with external `policies/departure.cedar`: 15/15 gate cases + 34 unit tests passing on Windows and Linux CI (default deny, version mismatch forbid, terminal `CANCELLED`, fail-closed on diagnostics errors). | `evidence/feasibility/cedar_gate.json`, `tests/test_policy.py` |
-| **AWS ExtendDB 1.0 Transactions & 20-Thread Race** | Verified against real `extenddb/extenddb-dev:1.0.0` (`127.0.0.1:18080`, persistent SQLite `/var/lib/extenddb`): **1 committed, 19 conditional conflicts, 0 contention, 0 unexpected errors**, full rollback, durable idempotency replay, and verified state/audit/receipt survival across `docker compose restart extenddb`. | `evidence/feasibility/extenddb_gate.json`, `evidence/feasibility/extenddb_persistence.json`, `evidence/vertical_slice_proof.json` |
-| **End-to-End Crisis Workspace** | React + TypeScript + Vite + Tailwind dark-mode workspace verified in browser against `extenddb_1_0` (`PERSISTENT · extenddb_1_0`), local SVG corridor strip, live Cedar policy inspector, audit timeline, and 20-thread race proof. | `frontend/`, `tests/test_service.py`, `tests/test_extenddb_integration.py` |
+| **Stopping-Distance Physics** | 44/44 numerical, Citardauq inverse-quadratic, monotonicity, and NaN/Inf/edge-case tests passing (`75 km/h` → `62.85 m` dry, `115.29 m` damp; `40 m` fog → `-75.29 m` deficit). | [tests/test_physics.py](tests/test_physics.py) |
+| **METAR & Open-Meteo Evidence Engine** | Prevailing visibility parser excluding RVR (`R05/P2000`), trends (`BECMG`/`TEMPO`), and `RMK`; 4-waypoint Open-Meteo ingestion; 90-min freshness & action-time expiry; fail-closed spatial uncertainty. | [tests/test_weather.py](tests/test_weather.py), [tests/test_evidence.py](tests/test_evidence.py), [weather_feeds_probe.json](evidence/feasibility/weather_feeds_probe.json) |
+| **Matched METAR vs. NWP Benchmark** | **141 real matched VIDP/VIAG observations (48h):** Open-Meteo MAE `4,096.74 m`, median AE `3,860.0 m`, signed bias `+4,096.74 m` (consistent overestimation), **5 disagreements `< 500 m`** and **18 disagreements `< 1,000 m`**. | [metar_vs_open_meteo.json](evidence/benchmarks/metar_vs_open_meteo.json), [scripts/benchmark.py](scripts/benchmark.py) |
+| **Cedar Policy Guardrails** | `cedarpy==4.12.2` with external `policies/departure.cedar`: 15/15 gate cases + 34 unit tests passing on Windows and Linux CI (default deny, version mismatch forbid, terminal `CANCELLED`, fail-closed on diagnostics errors). | [cedar_gate.json](evidence/feasibility/cedar_gate.json), [tests/test_policy.py](tests/test_policy.py) |
+| **AWS ExtendDB 1.0 Transactions & 20-Thread Race** | Verified against real `extenddb/extenddb-dev:1.0.0` (`127.0.0.1:18080`, persistent SQLite `/var/lib/extenddb`): **1 committed, 19 conditional conflicts, 0 contention, 0 unexpected errors**, newer hazard defeating stale human ack, durable idempotency replay, and verified DB + app restart recovery. | [extenddb_gate.json](evidence/feasibility/extenddb_gate.json), [extenddb_persistence.json](evidence/feasibility/extenddb_persistence.json), [vertical_slice_proof.json](evidence/vertical_slice_proof.json) |
+| **End-to-End Crisis Workspace** | React + TypeScript + Vite + Tailwind dark-mode workspace verified in browser against `extenddb_1_0` (`PERSISTENT · extenddb_1_0`), local SVG corridor strip, live Cedar policy inspector, replay & reopen controls, and 2m50s demo script. | [frontend/](frontend/), [docs/demo-script.md](docs/demo-script.md), [tests/test_extenddb_integration.py](tests/test_extenddb_integration.py) |
 
 ## Architecture
 
