@@ -192,48 +192,72 @@ export function uidKey(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
+export interface IdempotencyReceipt {
+  trip_id: string;
+  idempotency_key: string;
+  payload_hash: string;
+  resulting_version: number;
+  resulting_decision: string;
+  resulting_risk: string;
+  created_at_utc: string;
+  replayed: boolean;
+}
+
 export const api = {
   getCorridorStatus: (mode: Mode, speedKmh = 75, signal?: AbortSignal) =>
     req<CorridorStatusResponse>(`/corridor/status?mode=${mode}&speed_kmh=${speedKmh}`, { signal }),
   getTrip: (tripId: string) => req<{ trip: TripRecord }>(`/trips/${tripId}`),
-  createTrip: (mode: Mode, referenceSpeedKmh = 75) =>
-    req<{ trip: TripRecord }>("/trips", {
+  createTrip: (mode: Mode, referenceSpeedKmh = 75, idempotencyKey?: string) => {
+    const key = idempotencyKey ?? uidKey("create");
+    return req<{ trip: TripRecord; receipt: IdempotencyReceipt }>("/trips", {
       method: "POST",
-      headers: { "Idempotency-Key": uidKey("create") },
+      headers: { "Idempotency-Key": key },
       body: JSON.stringify({
         mode,
         departure_label: "05:30 IST Noida → Agra",
         reference_speed_kmh: referenceSpeedKmh,
         profile: "damp",
       }),
+    });
+  },
+  evaluateTrip: (
+    tripId: string,
+    expectedVersion: number,
+    scenario: "simulated_40m" | "live",
+    idempotencyKey?: string,
+  ) =>
+    req<{
+      trip: TripRecord;
+      assessment: Assessment;
+      policy: PolicyOutcome | null;
+      receipt: IdempotencyReceipt;
+    }>(`/trips/${tripId}/evaluate`, {
+      method: "POST",
+      headers: { "Idempotency-Key": idempotencyKey ?? uidKey("eval") },
+      body: JSON.stringify({
+        expected_version: expectedVersion,
+        scenario,
+      }),
     }),
-  evaluateTrip: (tripId: string, expectedVersion: number, scenario: "simulated_40m" | "live") =>
-    req<{ trip: TripRecord; assessment: Assessment; policy: PolicyOutcome }>(
-      `/trips/${tripId}/evaluate`,
-      {
-        method: "POST",
-        headers: { "Idempotency-Key": uidKey("eval") },
-        body: JSON.stringify({
-          expected_version: expectedVersion,
-          scenario,
-        }),
-      },
-    ),
   decideTrip: (
     tripId: string,
     expectedVersion: number,
     action: "HOLD" | "ACKNOWLEDGE_RISK" | "REQUEST_REVIEW" | "CANCEL",
     note = "",
+    idempotencyKey?: string,
   ) =>
-    req<{ trip: TripRecord; policy: PolicyOutcome | null }>(`/trips/${tripId}/decision`, {
-      method: "POST",
-      headers: { "Idempotency-Key": uidKey(action.toLowerCase()) },
-      body: JSON.stringify({
-        expected_version: expectedVersion,
-        action,
-        note,
-      }),
-    }),
+    req<{ trip: TripRecord; policy: PolicyOutcome | null; receipt: IdempotencyReceipt }>(
+      `/trips/${tripId}/decision`,
+      {
+        method: "POST",
+        headers: { "Idempotency-Key": idempotencyKey ?? uidKey(action.toLowerCase()) },
+        body: JSON.stringify({
+          expected_version: expectedVersion,
+          action,
+          note,
+        }),
+      },
+    ),
   getAudit: (tripId: string) =>
     req<{ trip_id: string; events: AuditEvent[]; count: number }>(`/trips/${tripId}/audit`),
   runConcurrencyDemo: (tripId: string, threads = 20) =>

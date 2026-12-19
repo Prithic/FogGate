@@ -1,14 +1,35 @@
 import { useEffect, useRef, useState } from "react";
 import {
   api,
+  uidKey,
   type Assessment,
   type AuditEvent,
   type ConcurrencyDemoResult,
   type CorridorStatusResponse,
+  type IdempotencyReceipt,
   type Mode,
   type PolicyOutcome,
   type TripRecord,
 } from "./api";
+
+type ReplayableRequest =
+  | { kind: "create"; mode: Mode; idempotencyKey: string }
+  | {
+      kind: "evaluate";
+      mode: Mode;
+      tripId: string;
+      expectedVersion: number;
+      scenario: "simulated_40m" | "live";
+      idempotencyKey: string;
+    }
+  | {
+      kind: "decision";
+      mode: Mode;
+      tripId: string;
+      expectedVersion: number;
+      action: "HOLD" | "ACKNOWLEDGE_RISK" | "REQUEST_REVIEW" | "CANCEL";
+      idempotencyKey: string;
+    };
 
 function riskClasses(risk: string): string {
   if (risk === "HIGH_RISK") return "bg-red-950/70 text-red-300 border-red-700/70";
@@ -30,21 +51,29 @@ export default function App() {
   const [trip, setTrip] = useState<TripRecord | null>(null);
   const [audit, setAudit] = useState<AuditEvent[]>([]);
   const [lastPolicy, setLastPolicy] = useState<PolicyOutcome | null>(null);
+  const [lastReceipt, setLastReceipt] = useState<IdempotencyReceipt | null>(null);
+  const [lastReplayable, setLastReplayable] = useState<ReplayableRequest | null>(null);
+  const [reopenId, setReopenId] = useState("");
   const [lastError, setLastError] = useState<string | null>(null);
   const [raceResult, setRaceResult] = useState<ConcurrencyDemoResult | null>(null);
   const [busy, setBusy] = useState(false);
 
-  // Monotonic sequence prevents stale async status responses from overwriting current mode
+  // Monotonic sequence & active mode ref prevent stale async responses from leaking across modes
   const statusSeqRef = useRef(0);
+  const modeRef = useRef<Mode>(mode);
+  modeRef.current = mode;
 
   const handleModeSwitch = (nextMode: Mode) => {
     if (nextMode === mode) return;
+    modeRef.current = nextMode;
     setMode(nextMode);
     // Isolate incompatible assessments and trip state across modes
     setStatus(null);
     setTrip(null);
     setAudit([]);
     setLastPolicy(null);
+    setLastReceipt(null);
+    setLastReplayable(null);
     setRaceResult(null);
     setLastError(null);
   };
@@ -77,9 +106,13 @@ export default function App() {
     return () => controller.abort();
   }, [mode]);
 
-  const reloadAuthoritativeTrip = async (tripId: string) => {
+  const reloadAuthoritativeTrip = async (tripId: string, expectedMode?: Mode) => {
     const [tripRes, auditRes] = await Promise.all([api.getTrip(tripId), api.getAudit(tripId)]);
-    if (tripRes.ok) setTrip(tripRes.data.trip);
+    if (expectedMode && modeRef.current !== expectedMode) return;
+    if (tripRes.ok) {
+      if (tripRes.data.trip.mode !== modeRef.current) return;
+      setTrip(tripRes.data.trip);
+    }
     if (auditRes.ok) setAudit(auditRes.data.events);
   };
 
@@ -87,21 +120,52 @@ export default function App() {
     setTrip(null);
     setAudit([]);
     setLastPolicy(null);
+    setLastReceipt(null);
+    setLastReplayable(null);
     setRaceResult(null);
     setLastError(null);
   };
 
+  const handleReopenTrip = async () => {
+    const trimmed = reopenId.trim();
+    if (!trimmed) return;
+    setBusy(true);
+    setLastError(null);
+    const [tripRes, auditRes] = await Promise.all([api.getTrip(trimmed), api.getAudit(trimmed)]);
+    setBusy(false);
+    if (!tripRes.ok) {
+      setLastError(`${tripRes.error.error_code}: ${tripRes.error.message}`);
+      return;
+    }
+    const loaded = tripRes.data.trip;
+    modeRef.current = loaded.mode;
+    setMode(loaded.mode);
+    setTrip(loaded);
+    setAudit(auditRes.ok ? auditRes.data.events : []);
+    setLastPolicy(null);
+    setLastReceipt(null);
+    setLastReplayable(null);
+    setRaceResult(null);
+    setReopenId("");
+  };
+
   const handleCreateTrip = async () => {
     if (mode === "REPLAY") return;
+    const capturedMode = mode;
+    const key = uidKey("create");
     setBusy(true);
     setLastError(null);
     setLastPolicy(null);
+    setLastReceipt(null);
     setRaceResult(null);
-    const res = await api.createTrip(mode, 75);
+    const res = await api.createTrip(capturedMode, 75, key);
+    if (modeRef.current !== capturedMode) return;
     setBusy(false);
     if (res.ok) {
       setTrip(res.data.trip);
-      await reloadAuthoritativeTrip(res.data.trip.trip_id);
+      setLastReceipt(res.data.receipt);
+      setLastReplayable({ kind: "create", mode: capturedMode, idempotencyKey: key });
+      await reloadAuthoritativeTrip(res.data.trip.trip_id, capturedMode);
     } else {
       setLastError(`${res.error.error_code}: ${res.error.message}`);
     }
@@ -109,22 +173,35 @@ export default function App() {
 
   const handleEvaluate = async () => {
     if (!trip || trip.mode === "REPLAY") return;
+    const capturedMode = trip.mode;
+    const scenario = capturedMode === "LIVE" ? "live" : "simulated_40m";
+    const key = uidKey("eval");
+    const expectedVersion = trip.version;
     setBusy(true);
     setLastError(null);
-    const scenario = trip.mode === "LIVE" ? "live" : "simulated_40m";
-    const res = await api.evaluateTrip(trip.trip_id, trip.version, scenario);
+    const res = await api.evaluateTrip(trip.trip_id, expectedVersion, scenario, key);
+    if (modeRef.current !== capturedMode) return;
     setBusy(false);
     if (res.ok) {
       setTrip(res.data.trip);
-      setLastPolicy(res.data.policy);
-      await reloadAuthoritativeTrip(res.data.trip.trip_id);
+      if (res.data.policy) setLastPolicy(res.data.policy);
+      setLastReceipt(res.data.receipt);
+      setLastReplayable({
+        kind: "evaluate",
+        mode: capturedMode,
+        tripId: trip.trip_id,
+        expectedVersion,
+        scenario,
+        idempotencyKey: key,
+      });
+      await reloadAuthoritativeTrip(res.data.trip.trip_id, capturedMode);
     } else {
       if (res.error.details && "determining_policies" in res.error.details) {
         setLastPolicy(res.error.details as unknown as PolicyOutcome);
       }
       setLastError(`${res.error.error_code}: ${res.error.message}`);
       if (res.status === 409) {
-        await reloadAuthoritativeTrip(trip.trip_id);
+        await reloadAuthoritativeTrip(trip.trip_id, capturedMode);
       }
     }
   };
@@ -133,39 +210,108 @@ export default function App() {
     action: "HOLD" | "ACKNOWLEDGE_RISK" | "REQUEST_REVIEW" | "CANCEL",
   ) => {
     if (!trip) return;
+    const capturedMode = trip.mode;
+    const key = uidKey(action.toLowerCase());
+    const expectedVersion = trip.version;
     setBusy(true);
     setLastError(null);
-    const res = await api.decideTrip(trip.trip_id, trip.version, action);
+    const res = await api.decideTrip(trip.trip_id, expectedVersion, action, "", key);
+    if (modeRef.current !== capturedMode) return;
     setBusy(false);
     if (res.ok) {
       setTrip(res.data.trip);
       if (res.data.policy) setLastPolicy(res.data.policy);
-      await reloadAuthoritativeTrip(res.data.trip.trip_id);
+      setLastReceipt(res.data.receipt);
+      setLastReplayable({
+        kind: "decision",
+        mode: capturedMode,
+        tripId: trip.trip_id,
+        expectedVersion,
+        action,
+        idempotencyKey: key,
+      });
+      await reloadAuthoritativeTrip(res.data.trip.trip_id, capturedMode);
     } else {
       if (res.error.details && "determining_policies" in res.error.details) {
         setLastPolicy(res.error.details as unknown as PolicyOutcome);
       }
       setLastError(`${res.error.error_code}: ${res.error.message}`);
       if (res.status === 409) {
-        await reloadAuthoritativeTrip(trip.trip_id);
+        await reloadAuthoritativeTrip(trip.trip_id, capturedMode);
       }
+    }
+  };
+
+  const handleReplayLast = async () => {
+    if (!lastReplayable) return;
+    const capturedMode = lastReplayable.mode;
+    setBusy(true);
+    setLastError(null);
+    if (lastReplayable.kind === "create") {
+      const res = await api.createTrip(capturedMode, 75, lastReplayable.idempotencyKey);
+      if (modeRef.current !== capturedMode) return;
+      setBusy(false);
+      if (res.ok) {
+        setTrip(res.data.trip);
+        setLastReceipt(res.data.receipt);
+        await reloadAuthoritativeTrip(res.data.trip.trip_id, capturedMode);
+      } else {
+        setLastError(`${res.error.error_code}: ${res.error.message}`);
+      }
+      return;
+    }
+    if (lastReplayable.kind === "evaluate") {
+      const res = await api.evaluateTrip(
+        lastReplayable.tripId,
+        lastReplayable.expectedVersion,
+        lastReplayable.scenario,
+        lastReplayable.idempotencyKey,
+      );
+      if (modeRef.current !== capturedMode) return;
+      setBusy(false);
+      if (res.ok) {
+        setTrip(res.data.trip);
+        setLastReceipt(res.data.receipt);
+        await reloadAuthoritativeTrip(res.data.trip.trip_id, capturedMode);
+      } else {
+        setLastError(`${res.error.error_code}: ${res.error.message}`);
+      }
+      return;
+    }
+    const res = await api.decideTrip(
+      lastReplayable.tripId,
+      lastReplayable.expectedVersion,
+      lastReplayable.action,
+      "",
+      lastReplayable.idempotencyKey,
+    );
+    if (modeRef.current !== capturedMode) return;
+    setBusy(false);
+    if (res.ok) {
+      setTrip(res.data.trip);
+      setLastReceipt(res.data.receipt);
+      await reloadAuthoritativeTrip(res.data.trip.trip_id, capturedMode);
+    } else {
+      setLastError(`${res.error.error_code}: ${res.error.message}`);
     }
   };
 
   const handleConcurrencyDemo = async () => {
     if (!trip) return;
+    const capturedMode = trip.mode;
     setBusy(true);
     setLastError(null);
     const res = await api.runConcurrencyDemo(trip.trip_id, 20);
+    if (modeRef.current !== capturedMode) return;
     setBusy(false);
     if (res.ok) {
       setRaceResult(res.data);
       // Always reload complete authoritative trip + audit state after concurrency test
-      await reloadAuthoritativeTrip(trip.trip_id);
+      await reloadAuthoritativeTrip(trip.trip_id, capturedMode);
     } else {
       setLastError(`${res.error.error_code}: ${res.error.message}`);
       if (res.status === 409) {
-        await reloadAuthoritativeTrip(trip.trip_id);
+        await reloadAuthoritativeTrip(trip.trip_id, capturedMode);
       }
     }
   };
@@ -245,6 +391,60 @@ export default function App() {
       </header>
 
       <main className="mx-auto max-w-7xl space-y-6 px-6 py-6">
+        {/* First-Screen Executive Summary: Decision, Reason, Evidence, Trustworthiness */}
+        <section className="grid gap-3 rounded-xl border border-graphite-700 bg-graphite-900 p-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="rounded-lg border border-graphite-700 bg-graphite-950 p-3">
+            <div className="text-[11px] uppercase tracking-wider text-slate-400">
+              Recorded Decision
+            </div>
+            <div className="mt-1 font-mono text-sm font-semibold text-slate-100">
+              {compatibleTrip ? `${compatibleTrip.decision} (v${compatibleTrip.version})` : "NO TRIP RECORDED"}
+            </div>
+            <div className="mt-1 font-mono text-[11px] text-slate-400">
+              Risk: {compatibleTrip?.effective_risk ?? activeAssessment?.risk ?? "LOADING"}
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-graphite-700 bg-graphite-950 p-3">
+            <div className="text-[11px] uppercase tracking-wider text-slate-400">
+              Why Held / Reviewed
+            </div>
+            <p className="mt-1 line-clamp-2 text-xs text-slate-200">
+              {lastPolicy?.explanation ??
+                activeAssessment?.rationale[0] ??
+                "Awaiting authoritative backend corridor assessment."}
+            </p>
+          </div>
+
+          <div className="rounded-lg border border-graphite-700 bg-graphite-950 p-3">
+            <div className="text-[11px] uppercase tracking-wider text-slate-400">
+              Supporting Evidence
+            </div>
+            <div className="mt-1 font-mono text-xs text-slate-200">
+              Vis: {visM !== null ? `${visM.toFixed(0)} m` : "MISSING"} vs Stop:{" "}
+              {dampStopM !== null ? `${dampStopM.toFixed(1)} m` : "N/A"}
+            </div>
+            <div className="mt-1 font-mono text-[11px] text-slate-400">
+              METAR: {activeAssessment?.observations.length ?? 0} · Waypoints:{" "}
+              {activeAssessment?.covered_forecast_waypoints.length ?? 0}/4
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-graphite-700 bg-graphite-950 p-3">
+            <div className="text-[11px] uppercase tracking-wider text-slate-400">
+              Recency & Trust
+            </div>
+            <div className="mt-1 font-mono text-xs text-slate-200">
+              {activeAssessment?.connectivity ?? "—"} ·{" "}
+              {compatibleTrip?.effective_freshness ?? activeAssessment?.freshness ?? "—"}
+            </div>
+            <div className="mt-1 font-mono text-[11px] text-slate-400">
+              Review Eligible: {compatibleTrip?.review_valid ? "YES" : "NO"} ·{" "}
+              {activeAssessment?.sources_conflict ? "CONFLICT" : "NO CONFLICT"}
+            </div>
+          </div>
+        </section>
+
         {mode === "SIMULATION" && (
           <div className="rounded-lg border border-amber-700/60 bg-amber-950/30 px-4 py-2.5 text-xs text-amber-200">
             <strong>SIMULATED_TEST mode:</strong> Displaying explicitly labeled illustrative 40 m
@@ -487,15 +687,33 @@ export default function App() {
             </div>
 
             {!compatibleTrip ? (
-              <button
-                onClick={() => void handleCreateTrip()}
-                disabled={busy || mode === "REPLAY"}
-                className="w-full rounded-lg border border-amber-600/70 bg-amber-950/60 px-4 py-2.5 text-sm font-medium text-amber-100 transition hover:bg-amber-900/60 disabled:opacity-40"
-              >
-                {mode === "REPLAY"
-                  ? "Historical Replay Unavailable"
-                  : `Create ${mode} Trip (Noida → Agra, 75 km/h)`}
-              </button>
+              <div className="space-y-3">
+                <button
+                  onClick={() => void handleCreateTrip()}
+                  disabled={busy || mode === "REPLAY"}
+                  className="w-full rounded-lg border border-amber-600/70 bg-amber-950/60 px-4 py-2.5 text-sm font-medium text-amber-100 transition hover:bg-amber-900/60 disabled:opacity-40"
+                >
+                  {mode === "REPLAY"
+                    ? "Historical Replay Unavailable"
+                    : `Create ${mode} Trip (Noida → Agra, 75 km/h)`}
+                </button>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={reopenId}
+                    onChange={(e) => setReopenId(e.target.value)}
+                    placeholder="Reopen persisted trip ID (e.g. trip-xxxx)"
+                    className="flex-1 rounded border border-graphite-700 bg-graphite-950 px-3 py-1.5 font-mono text-xs text-slate-200 placeholder:text-slate-500"
+                  />
+                  <button
+                    onClick={() => void handleReopenTrip()}
+                    disabled={busy || !reopenId.trim()}
+                    className="rounded border border-graphite-600 bg-graphite-800 px-3 py-1.5 font-mono text-xs text-slate-200 hover:bg-graphite-700 disabled:opacity-40"
+                  >
+                    Reopen
+                  </button>
+                </div>
+              </div>
             ) : (
               <div className="space-y-4">
                 <div className="flex flex-wrap items-center gap-2">
@@ -572,6 +790,24 @@ export default function App() {
                   >
                     20-Thread Race
                   </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    onClick={() => void handleReplayLast()}
+                    disabled={busy || !lastReplayable}
+                    className="rounded border border-graphite-600 bg-graphite-950 px-2.5 py-1.5 font-mono text-[11px] text-slate-300 hover:bg-graphite-800 disabled:opacity-40"
+                  >
+                    Replay Last Request (Same Key)
+                  </button>
+                  {lastReceipt && (
+                    <span className="rounded border border-graphite-700 bg-graphite-950 px-2 py-1 font-mono text-[11px] text-slate-300">
+                      receipt: {lastReceipt.idempotency_key} · replayed=
+                      <strong className={lastReceipt.replayed ? "text-emerald-300" : "text-slate-200"}>
+                        {String(lastReceipt.replayed)}
+                      </strong>
+                    </span>
+                  )}
                 </div>
 
                 {raceResult && (
