@@ -19,6 +19,7 @@ from __future__ import annotations
 import concurrent.futures
 import threading
 import uuid
+from collections.abc import Callable
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from typing import Any
@@ -26,10 +27,15 @@ from typing import Any
 from backend.evidence import (
     CONNECTIVITY_OFFLINE,
     CONNECTIVITY_ONLINE,
+    DEFAULT_FRESHNESS_THRESHOLD_MINUTES,
     FRESHNESS_MISSING,
+    FRESHNESS_STALE,
     RISK_INSUFFICIENT,
+    RISK_LOWER_ESTIMATED,
+    CorridorRiskAssessment,
     assess_corridor_risk,
     assessment_to_dict,
+    classify_connectivity,
 )
 from backend.ledger import (
     AuditEvent,
@@ -54,11 +60,14 @@ from backend.weather import (
     MODE_REPLAY,
     MODE_SIMULATION,
     PROVENANCE_CACHED_OBSERVATION,
+    PROVENANCE_LIVE_FORECAST,
     VALID_MODES,
+    LiveFeedResult,
     MetarVisibility,
+    NormalizedForecastPoint,
     NormalizedObservation,
     build_simulated_40m_scenario,
-    fetch_awc_metar,
+    fetch_live_corridor_feeds,
 )
 
 DISPATCHER_PRINCIPAL = 'Dispatcher::"solo-operator"'
@@ -108,8 +117,165 @@ def _audit_to_dict(event: AuditEvent) -> dict[str, Any]:
 class FogGateService:
     """Core use-case orchestrator for FogGate."""
 
-    def __init__(self, store: LedgerStore) -> None:
+    def __init__(
+        self,
+        store: LedgerStore,
+        *,
+        live_fetcher: Callable[[], LiveFeedResult] = fetch_live_corridor_feeds,
+        freshness_threshold_minutes: float = DEFAULT_FRESHNESS_THRESHOLD_MINUTES,
+    ) -> None:
         self.store = store
+        self._live_fetcher = live_fetcher
+        self.freshness_threshold_minutes = freshness_threshold_minutes
+
+    def _effective_evidence(
+        self, trip: TripRecord, now: datetime
+    ) -> tuple[AuthoritativeEvidenceState, float | None, bool]:
+        """Recalculate evidence age and freshness at `now` instead of trusting stored flags."""
+        if trip.latest_observation_epoch is None:
+            return (
+                AuthoritativeEvidenceState(
+                    connectivity=trip.connectivity,
+                    freshness=FRESHNESS_MISSING,
+                    risk=RISK_INSUFFICIENT,
+                ),
+                None,
+                True,
+            )
+        age_minutes = (now.timestamp() - float(trip.latest_observation_epoch)) / 60.0
+        if age_minutes > self.freshness_threshold_minutes:
+            return (
+                AuthoritativeEvidenceState(
+                    connectivity=trip.connectivity,
+                    freshness=FRESHNESS_STALE,
+                    risk=RISK_INSUFFICIENT,
+                ),
+                age_minutes,
+                True,
+            )
+        return (
+            AuthoritativeEvidenceState(
+                connectivity=trip.connectivity,
+                freshness=trip.freshness,
+                risk=trip.risk,
+            ),
+            age_minutes,
+            False,
+        )
+
+    def _trip_payload(self, trip: TripRecord, now: datetime) -> dict[str, Any]:
+        eff, age_min, expired = self._effective_evidence(trip, now)
+        review_valid = (
+            trip.decision == "REVIEW_REQUIRED"
+            and not expired
+            and eff.freshness == "FRESH"
+            and eff.connectivity == CONNECTIVITY_ONLINE
+            and eff.risk == RISK_LOWER_ESTIMATED
+        )
+        return {
+            **_trip_to_dict(trip, self.store),
+            "effective_connectivity": eff.connectivity,
+            "effective_freshness": eff.freshness,
+            "effective_risk": eff.risk,
+            "evidence_age_minutes": round(age_min, 2) if age_min is not None else None,
+            "evidence_expired": expired,
+            "review_valid": review_valid,
+            "freshness_threshold_minutes": self.freshness_threshold_minutes,
+        }
+
+    def _assess_corridor(
+        self,
+        *,
+        mode: str,
+        reference_speed_kmh: float,
+        profile: Any,
+        now: datetime,
+    ) -> tuple[CorridorRiskAssessment, list[str], float | None]:
+        """Single authoritative corridor assessment pipeline for status and trip evaluation."""
+        source_failures: list[str] = []
+        if mode == MODE_SIMULATION:
+            obs, fcs = build_simulated_40m_scenario(now)
+            assessment = assess_corridor_risk(
+                observations=obs,
+                forecasts=fcs,
+                connectivity=CONNECTIVITY_ONLINE,
+                now_utc=now,
+                mode=MODE_SIMULATION,
+                reference_speed_kmh=reference_speed_kmh,
+                profile=profile,
+                freshness_threshold_minutes=self.freshness_threshold_minutes,
+            )
+            return assessment, source_failures, now.timestamp()
+
+        if mode == MODE_LIVE:
+            live_res = self._live_fetcher()
+            source_failures.extend(live_res.source_failures)
+
+            obs = list(live_res.observations)
+            if obs:
+                self.store.save_evidence_cache(
+                    "live_metar_latest",
+                    {
+                        "cached_at_utc": now.isoformat(),
+                        "observations": [asdict(o) for o in obs],
+                    },
+                )
+            else:
+                cached_obs = self.store.load_evidence_cache("live_metar_latest")
+                if cached_obs and cached_obs.get("observations"):
+                    obs = self._restore_cached_observations(cached_obs["observations"])
+
+            fcs = list(live_res.forecasts)
+            if fcs:
+                self.store.save_evidence_cache(
+                    "live_forecast_latest",
+                    {
+                        "cached_at_utc": now.isoformat(),
+                        "forecasts": [asdict(f) for f in fcs],
+                    },
+                )
+            if len(fcs) < len(CORRIDOR_WAYPOINTS):
+                cached_fc = self.store.load_evidence_cache("live_forecast_latest")
+                if cached_fc and cached_fc.get("forecasts"):
+                    live_wp_ids = {f.waypoint_id for f in fcs}
+                    restored_fcs = self._restore_cached_forecasts(cached_fc["forecasts"])
+                    for rf in restored_fcs:
+                        if rf.waypoint_id not in live_wp_ids:
+                            fcs.append(rf)
+
+            connectivity = classify_connectivity(
+                metar_fetch_ok=live_res.metar_ok,
+                forecast_fetch_ok=live_res.forecast_ok,
+            )
+            assessment = assess_corridor_risk(
+                observations=obs,
+                forecasts=fcs,
+                connectivity=connectivity,
+                now_utc=now,
+                mode=MODE_LIVE,
+                reference_speed_kmh=reference_speed_kmh,
+                profile=profile,
+                freshness_threshold_minutes=self.freshness_threshold_minutes,
+            )
+            obs_epochs = [o.observed_at_utc.timestamp() for o in obs]
+            fc_epochs = [f.valid_at_utc.timestamp() for f in fcs]
+            latest_epoch = (
+                max(obs_epochs) if obs_epochs else (max(fc_epochs) if fc_epochs else None)
+            )
+            return assessment, source_failures, latest_epoch
+
+        # MODE_REPLAY: never silently fall back to SIMULATED_TEST
+        assessment = assess_corridor_risk(
+            observations=[],
+            forecasts=[],
+            connectivity=CONNECTIVITY_OFFLINE,
+            now_utc=now,
+            mode=MODE_REPLAY,
+            reference_speed_kmh=reference_speed_kmh,
+            profile=profile,
+            freshness_threshold_minutes=self.freshness_threshold_minutes,
+        )
+        return assessment, source_failures, None
 
     def get_corridor_status(
         self,
@@ -130,55 +296,12 @@ class FogGateService:
             )
         now, _ = _now_iso(now_utc)
         profile = PROFILES[profile_key]
-
-        if mode == MODE_SIMULATION:
-            obs, fcs = build_simulated_40m_scenario(now)
-            assessment = assess_corridor_risk(
-                observations=obs,
-                forecasts=fcs,
-                connectivity=CONNECTIVITY_ONLINE,
-                now_utc=now,
-                mode=MODE_SIMULATION,
-                reference_speed_kmh=reference_speed_kmh,
-                profile=profile,
-            )
-        elif mode == MODE_LIVE:
-            obs, err = fetch_awc_metar()
-            if obs and err is None:
-                self.store.save_evidence_cache(
-                    "live_metar_latest",
-                    {
-                        "cached_at_utc": now.isoformat(),
-                        "observations": [asdict(o) for o in obs],
-                    },
-                )
-                connectivity = "DEGRADED"  # Live Open-Meteo fetch wired separately
-            else:
-                cached = self.store.load_evidence_cache("live_metar_latest")
-                if cached and cached.get("observations"):
-                    obs = self._restore_cached_observations(cached["observations"])
-                else:
-                    obs = []
-                connectivity = CONNECTIVITY_OFFLINE
-            assessment = assess_corridor_risk(
-                observations=obs,
-                forecasts=[],
-                connectivity=connectivity,
-                now_utc=now,
-                mode=MODE_LIVE,
-                reference_speed_kmh=reference_speed_kmh,
-                profile=profile,
-            )
-        else:
-            assessment = assess_corridor_risk(
-                observations=[],
-                forecasts=[],
-                connectivity=CONNECTIVITY_OFFLINE,
-                now_utc=now,
-                mode=MODE_REPLAY,
-                reference_speed_kmh=reference_speed_kmh,
-                profile=profile,
-            )
+        assessment, source_failures, _ = self._assess_corridor(
+            mode=mode,
+            reference_speed_kmh=reference_speed_kmh,
+            profile=profile,
+            now=now,
+        )
 
         serialized = assessment_to_dict(assessment)
         vis_for_physics = assessment.minimum_fresh_visibility_m
@@ -200,6 +323,7 @@ class FogGateService:
                 "waypoints": list(CORRIDOR_WAYPOINTS),
             },
             "assessment": serialized,
+            "source_failures": source_failures,
             "physics": {
                 "damp": physics_damp,
                 "dry": physics_dry,
@@ -207,6 +331,56 @@ class FogGateService:
             "storage_backend": self.store.backend_name,
             "storage_is_persistent": self.store.is_persistent,
         }
+
+    def _restore_cached_forecasts(
+        self, raw_list: list[dict[str, Any]]
+    ) -> list[NormalizedForecastPoint]:
+        restored: list[NormalizedForecastPoint] = []
+        for item in raw_list:
+            valid_dt = datetime.fromisoformat(item["valid_at_utc"])
+            ret_dt = (
+                datetime.fromisoformat(item["retrieved_at_utc"])
+                if item.get("retrieved_at_utc")
+                else None
+            )
+            restored.append(
+                NormalizedForecastPoint(
+                    waypoint_id=item["waypoint_id"],
+                    waypoint_name=item["waypoint_name"],
+                    lat=float(item["lat"]),
+                    lon=float(item["lon"]),
+                    valid_at_utc=valid_dt,
+                    visibility_m=(
+                        float(item["visibility_m"])
+                        if item.get("visibility_m") is not None
+                        else None
+                    ),
+                    temperature_c=(
+                        float(item["temperature_c"])
+                        if item.get("temperature_c") is not None
+                        else None
+                    ),
+                    dew_point_c=(
+                        float(item["dew_point_c"]) if item.get("dew_point_c") is not None else None
+                    ),
+                    relative_humidity_pct=(
+                        float(item["relative_humidity_pct"])
+                        if item.get("relative_humidity_pct") is not None
+                        else None
+                    ),
+                    wind_speed_kmh=(
+                        float(item["wind_speed_kmh"])
+                        if item.get("wind_speed_kmh") is not None
+                        else None
+                    ),
+                    source_url=item["source_url"],
+                    provenance=PROVENANCE_LIVE_FORECAST,
+                    retrieved_at_utc=ret_dt,
+                    visibility_unit=str(item.get("visibility_unit", "m")),
+                    units_validated=bool(item.get("units_validated", False)),
+                )
+            )
+        return restored
 
     def _restore_cached_observations(
         self, raw_list: list[dict[str, Any]]
@@ -313,11 +487,12 @@ class FogGateService:
             "receipt": asdict(receipt),
         }
 
-    def get_trip(self, trip_id: str) -> dict[str, Any]:
+    def get_trip(self, trip_id: str, *, now_utc: datetime | None = None) -> dict[str, Any]:
         trip = self.store.get_trip(trip_id)
         if trip is None:
             raise TripNotFoundError(f"Trip {trip_id!r} not found.")
-        return {"trip": _trip_to_dict(trip, self.store)}
+        now, _ = _now_iso(now_utc)
+        return {"trip": self._trip_payload(trip, now)}
 
     def get_audit(self, trip_id: str) -> dict[str, Any]:
         if self.store.get_trip(trip_id) is None:
@@ -335,7 +510,7 @@ class FogGateService:
         trip_id: str,
         expected_version: int,
         idempotency_key: str,
-        scenario: str = "simulated_40m",
+        scenario: str | None = None,
         reference_speed_kmh: float | None = None,
         profile_key: str | None = None,
         now_utc: datetime | None = None,
@@ -344,10 +519,22 @@ class FogGateService:
         trip = self.store.get_trip(trip_id)
         if trip is None:
             raise TripNotFoundError(f"Trip {trip_id!r} not found.")
-        if scenario == "simulated_40m" and trip.mode != MODE_SIMULATION:
+
+        resolved_scenario = (
+            scenario
+            if scenario is not None
+            else ("live" if trip.mode == MODE_LIVE else "simulated_40m")
+        )
+        if resolved_scenario == "simulated_40m" and trip.mode != MODE_SIMULATION:
             raise ServiceValidationError(
                 f"SIMULATED_TEST scenario cannot be applied to {trip.mode} trip {trip_id!r}."
             )
+        if resolved_scenario == "live" and trip.mode != MODE_LIVE:
+            raise ServiceValidationError(
+                f"LIVE evaluation cannot be applied to {trip.mode} trip {trip_id!r}."
+            )
+        if resolved_scenario not in {"simulated_40m", "live"}:
+            raise ServiceValidationError(f"Unsupported evaluation scenario: {resolved_scenario!r}.")
 
         now, now_iso = _now_iso(now_utc)
         speed = float(
@@ -362,26 +549,18 @@ class FogGateService:
                 "op": "APPLY_EVALUATION",
                 "trip_id": trip_id,
                 "expected_version": expected_version,
-                "scenario": scenario,
+                "scenario": resolved_scenario,
                 "reference_speed_kmh": speed,
                 "profile": prof.name,
             }
         )
 
-        if scenario == "simulated_40m":
-            obs, fcs = build_simulated_40m_scenario(now)
-            assessment = assess_corridor_risk(
-                observations=obs,
-                forecasts=fcs,
-                connectivity=CONNECTIVITY_ONLINE,
-                now_utc=now,
-                mode=MODE_SIMULATION,
-                reference_speed_kmh=speed,
-                profile=prof,
-            )
-            obs_epoch: float | None = now.timestamp()
-        else:
-            raise ServiceValidationError(f"Unsupported evaluation scenario: {scenario!r}.")
+        assessment, source_failures, obs_epoch = self._assess_corridor(
+            mode=trip.mode,
+            reference_speed_kmh=speed,
+            profile=prof,
+            now=now,
+        )
 
         policy_res = evaluate_policy(
             principal=SYSTEM_EVALUATOR_PRINCIPAL,
@@ -404,6 +583,12 @@ class FogGateService:
                 details=self._policy_dict(policy_res),
             )
 
+        # Invalidate outdated REVIEW_REQUIRED when a newer hazard or insufficient evidence arrives
+        review_invalidated = (
+            trip.decision == "REVIEW_REQUIRED" and assessment.risk != RISK_LOWER_ESTIMATED
+        )
+        next_decision = "HELD" if review_invalidated else trip.decision
+
         serialized = assessment_to_dict(assessment)
         new_trip = TripRecord(
             trip_id=trip.trip_id,
@@ -413,7 +598,7 @@ class FogGateService:
             reference_speed_kmh=speed,
             profile_name=prof.name,
             version=trip.version + 1,
-            decision=trip.decision,
+            decision=next_decision,
             risk=assessment.risk,
             connectivity=assessment.connectivity,
             freshness=assessment.freshness,
@@ -439,8 +624,10 @@ class FogGateService:
             payload_hash=payload_hash,
             created_at_utc=now_iso,
             metadata={
-                "scenario": scenario,
+                "scenario": resolved_scenario,
                 "risk": assessment.risk,
+                "review_invalidated": review_invalidated,
+                "source_failures": source_failures,
                 "minimum_fresh_visibility_m": assessment.minimum_fresh_visibility_m,
                 "modeled_stopping_distance_m": assessment.modeled_stopping_distance_m,
             },
@@ -455,8 +642,9 @@ class FogGateService:
             observation_epoch=obs_epoch,
         )
         return {
-            "trip": _trip_to_dict(saved_trip, self.store),
+            "trip": self._trip_payload(saved_trip, now),
             "assessment": serialized,
+            "source_failures": source_failures,
             "policy": self._policy_dict(policy_res),
             "receipt": asdict(receipt),
         }
@@ -476,7 +664,7 @@ class FogGateService:
         if trip is None:
             raise TripNotFoundError(f"Trip {trip_id!r} not found.")
 
-        _, now_iso = _now_iso(now_utc)
+        now, now_iso = _now_iso(now_utc)
         payload_hash = canonical_payload_hash(
             {
                 "op": "DISPATCH_DECISION",
@@ -495,10 +683,13 @@ class FogGateService:
                     "Idempotency key already used with a different request payload."
                 )
             return {
-                "trip": _trip_to_dict(trip, self.store),
+                "trip": self._trip_payload(trip, now),
                 "policy": None,
                 "receipt": asdict(replace(existing, replayed=True)),
             }
+
+        # Recalculate evidence age at action time; never trust stored freshness indefinitely
+        effective_evidence, _, _ = self._effective_evidence(trip, now)
 
         policy_res = evaluate_policy(
             principal=DISPATCHER_PRINCIPAL,
@@ -509,11 +700,7 @@ class FogGateService:
                 current_version=trip.version,
                 current_decision=trip.decision,
             ),
-            evidence=AuthoritativeEvidenceState(
-                connectivity=trip.connectivity,
-                freshness=trip.freshness,
-                risk=trip.risk,
-            ),
+            evidence=effective_evidence,
         )
         if not policy_res.allowed:
             raise PolicyDeniedError(
@@ -533,9 +720,9 @@ class FogGateService:
             profile_name=trip.profile_name,
             version=trip.version + 1,
             decision=next_decision,
-            risk=trip.risk,
-            connectivity=trip.connectivity,
-            freshness=trip.freshness,
+            risk=effective_evidence.risk,
+            connectivity=effective_evidence.connectivity,
+            freshness=effective_evidence.freshness,
             last_action=action,
             latest_observation_epoch=trip.latest_observation_epoch,
             last_assessment=trip.last_assessment,
@@ -568,7 +755,7 @@ class FogGateService:
             payload_hash=payload_hash,
         )
         return {
-            "trip": _trip_to_dict(saved_trip, self.store),
+            "trip": self._trip_payload(saved_trip, now),
             "policy": self._policy_dict(policy_res),
             "receipt": asdict(receipt),
         }

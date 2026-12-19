@@ -307,3 +307,207 @@ class TestLambdaHandlerRoutes:
         aud = handle_request({"httpMethod": "GET", "path": f"/trips/{trip_id}/audit"}, svc)
         assert aud["statusCode"] == 200
         assert json.loads(aud["body"])["count"] == 3
+
+
+class TestLivePipelineAndEvidenceExpiry:
+    def _make_live_feed(
+        self,
+        now: datetime,
+        *,
+        vis_m: float = 3500.0,
+        metar_ok: bool = True,
+        forecast_ok: bool = True,
+    ) -> object:
+        from backend.weather import (
+            CORRIDOR_WAYPOINTS,
+            PROVENANCE_LIVE_FORECAST,
+            PROVENANCE_LIVE_OBSERVATION,
+            LiveFeedResult,
+            MetarVisibility,
+            NormalizedForecastPoint,
+            NormalizedObservation,
+            haversine_km,
+        )
+
+        obs = (
+            (
+                NormalizedObservation(
+                    station_icao="VIDP",
+                    station_name="Delhi Intl",
+                    lat=28.5562,
+                    lon=77.1000,
+                    nearest_waypoint_id="noida",
+                    nearest_waypoint_name="Noida Zero Point",
+                    distance_to_corridor_km=haversine_km(28.5562, 77.1000, 28.5355, 77.3910),
+                    observed_at_utc=now,
+                    visibility=MetarVisibility(vis_m, False, False, "EXACT", "m", str(int(vis_m))),
+                    raw_metar=f"METAR VIDP 181730Z 00000KT {int(vis_m):04d} HZ",
+                    source_url="https://aviationweather.gov/api/data/metar",
+                    provenance=PROVENANCE_LIVE_OBSERVATION,
+                    retrieved_at_utc=now,
+                ),
+                NormalizedObservation(
+                    station_icao="VIAG",
+                    station_name="Agra Airport",
+                    lat=27.1558,
+                    lon=77.9609,
+                    nearest_waypoint_id="agra",
+                    nearest_waypoint_name="Agra Kuberpur",
+                    distance_to_corridor_km=haversine_km(27.1558, 77.9609, 27.1767, 78.0081),
+                    observed_at_utc=now,
+                    visibility=MetarVisibility(vis_m, False, False, "EXACT", "m", str(int(vis_m))),
+                    raw_metar=f"METAR VIAG 181730Z 00000KT {int(vis_m):04d} HZ",
+                    source_url="https://aviationweather.gov/api/data/metar",
+                    provenance=PROVENANCE_LIVE_OBSERVATION,
+                    retrieved_at_utc=now,
+                ),
+            )
+            if metar_ok
+            else ()
+        )
+        fcs = (
+            tuple(
+                NormalizedForecastPoint(
+                    waypoint_id=wp["id"],
+                    waypoint_name=wp["name"],
+                    lat=wp["lat"],
+                    lon=wp["lon"],
+                    valid_at_utc=now,
+                    visibility_m=vis_m,
+                    temperature_c=12.0,
+                    dew_point_c=9.0,
+                    relative_humidity_pct=80.0,
+                    wind_speed_kmh=5.0,
+                    source_url="https://api.open-meteo.com/v1/forecast",
+                    provenance=PROVENANCE_LIVE_FORECAST,
+                    retrieved_at_utc=now,
+                    visibility_unit="m",
+                    units_validated=True,
+                )
+                for wp in CORRIDOR_WAYPOINTS
+            )
+            if forecast_ok
+            else ()
+        )
+        return LiveFeedResult(
+            observations=obs,
+            forecasts=fcs,
+            metar_ok=metar_ok,
+            forecast_ok=forecast_ok,
+            source_failures=(),
+            retrieved_at_utc=now,
+        )
+
+    def test_live_pipeline_connects_4_waypoints_and_expires_evidence_at_action_time(
+        self, tmp_path: Path
+    ) -> None:
+        from datetime import timedelta
+
+        t0 = datetime(2026, 12, 19, 6, 0, tzinfo=UTC)
+        store = InMemoryLedgerStore(cache_dir=tmp_path)
+        svc = FogGateService(store, live_fetcher=lambda: self._make_live_feed(t0, vis_m=3500.0))  # type: ignore[arg-type,return-value]
+
+        # 1. Unified LIVE corridor status returns ONLINE + LOWER_ESTIMATED_RISK across 4 waypoints
+        status = svc.get_corridor_status(mode="LIVE", now_utc=t0)
+        assert status["assessment"]["connectivity"] == "ONLINE"
+        assert status["assessment"]["freshness"] == "FRESH"
+        assert status["assessment"]["risk"] == "LOWER_ESTIMATED_RISK"
+        assert len(status["assessment"]["forecasts"]) == 4
+
+        # 2. LIVE trip evaluation uses the same authoritative pipeline
+        created = svc.create_trip(mode="LIVE", idempotency_key="live-c1", now_utc=t0)
+        tid = created["trip"]["trip_id"]
+        ev = svc.evaluate_trip(
+            trip_id=tid,
+            expected_version=1,
+            idempotency_key="live-e1",
+            scenario="live",
+            now_utc=t0,
+        )
+        assert ev["trip"]["risk"] == "LOWER_ESTIMATED_RISK"
+        assert ev["trip"]["connectivity"] == "ONLINE"
+
+        # 3. After 120 minutes (> 90 min freshness threshold), evidence is EXPIRED at action time!
+        t_expired = t0 + timedelta(minutes=120)
+        snapshot = svc.get_trip(tid, now_utc=t_expired)["trip"]
+        assert snapshot["evidence_expired"] is True
+        assert snapshot["effective_freshness"] == "STALE"
+        assert snapshot["effective_risk"] == "INSUFFICIENT_EVIDENCE"
+
+        with pytest.raises(PolicyDeniedError):
+            svc.apply_decision(
+                trip_id=tid,
+                action="REQUEST_REVIEW",
+                expected_version=2,
+                idempotency_key="live-rev-expired",
+                now_utc=t_expired,
+            )
+
+    def test_newer_hazard_invalidates_previous_review_required_state(self, tmp_path: Path) -> None:
+        from datetime import timedelta
+
+        t0 = datetime(2026, 12, 19, 6, 0, tzinfo=UTC)
+        t1 = t0 + timedelta(minutes=20)
+        current_vis = [3500.0]
+        current_time = [t0]
+
+        store = InMemoryLedgerStore(cache_dir=tmp_path)
+        svc = FogGateService(
+            store,
+            live_fetcher=lambda: self._make_live_feed(current_time[0], vis_m=current_vis[0]),  # type: ignore[arg-type,return-value]
+        )
+        tid = svc.create_trip(mode="LIVE", idempotency_key="inv-c1", now_utc=t0)["trip"]["trip_id"]
+        svc.evaluate_trip(
+            trip_id=tid, expected_version=1, idempotency_key="inv-e1", scenario="live", now_utc=t0
+        )
+        rev = svc.apply_decision(
+            trip_id=tid,
+            action="REQUEST_REVIEW",
+            expected_version=2,
+            idempotency_key="inv-r1",
+            now_utc=t0 + timedelta(minutes=5),
+        )
+        assert rev["trip"]["decision"] == "REVIEW_REQUIRED"
+        assert rev["trip"]["review_valid"] is True
+
+        # Newer dense fog hazard (60 m) arrives -> must automatically invalidate REVIEW_REQUIRED!
+        current_vis[0] = 60.0
+        current_time[0] = t1
+        haz = svc.evaluate_trip(
+            trip_id=tid,
+            expected_version=3,
+            idempotency_key="inv-e2",
+            scenario="live",
+            now_utc=t1,
+        )
+        assert haz["trip"]["risk"] == "HIGH_RISK"
+        assert haz["trip"]["decision"] == "HELD"
+        assert haz["trip"]["review_valid"] is False
+
+    def test_offline_preserves_cached_hazard_without_resetting_timestamp(
+        self, tmp_path: Path
+    ) -> None:
+        from datetime import timedelta
+
+        t0 = datetime(2026, 12, 19, 6, 0, tzinfo=UTC)
+        t1 = t0 + timedelta(minutes=25)
+        online = [True]
+
+        store = InMemoryLedgerStore(cache_dir=tmp_path)
+        svc = FogGateService(
+            store,
+            live_fetcher=lambda: self._make_live_feed(  # type: ignore[arg-type,return-value]
+                t0, vis_m=60.0, metar_ok=online[0], forecast_ok=online[0]
+            ),
+        )
+        # Prime cache while online
+        s1 = svc.get_corridor_status(mode="LIVE", now_utc=t0)
+        assert s1["assessment"]["risk"] == "HIGH_RISK"
+
+        # Go completely offline 25 minutes later -> cached hazard preserved with original age=25 min
+        online[0] = False
+        s2 = svc.get_corridor_status(mode="LIVE", now_utc=t1)
+        assert s2["assessment"]["connectivity"] == "OFFLINE"
+        assert s2["assessment"]["freshness"] == "FRESH"
+        assert s2["assessment"]["risk"] == "HIGH_RISK"
+        assert s2["assessment"]["observations"][0]["age_minutes"] == pytest.approx(25.0, abs=0.1)

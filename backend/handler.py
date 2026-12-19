@@ -159,7 +159,7 @@ def _route_request(event: dict[str, Any], service: FogGateService) -> dict[str, 
             trip_id=m.group(1),
             expected_version=int(body["expected_version"]),
             idempotency_key=str(idem),
-            scenario=str(body.get("scenario") or "simulated_40m"),
+            scenario=str(body["scenario"]) if body.get("scenario") else None,
             reference_speed_kmh=(
                 float(body["reference_speed_kmh"])
                 if body.get("reference_speed_kmh") is not None
