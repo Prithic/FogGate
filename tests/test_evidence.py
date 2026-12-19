@@ -421,3 +421,103 @@ class TestHazardPreservationAndSpatialUncertainty:
         serialized = assessment_to_dict(res)
         assert serialized["display"]["modeled_stopping_distance_m"] == 115.29
         assert serialized["display"]["visibility_margin_m"] == -75.29
+
+
+class TestFinalFocusedAuditRegressions:
+    def test_forecast_missing_retrieved_at_utc_is_not_usable_fresh_evidence(self) -> None:
+        res = assess_corridor_risk(
+            observations=[
+                _obs("VIDP", 3200.0, age_min=15.0, dist_km=28.5),
+                _obs("VIAG", 2800.0, age_min=20.0, dist_km=5.3),
+            ],
+            forecasts=_full_corridor_forecasts(3500.0, retrieval_age_min=None),
+            connectivity=CONNECTIVITY_ONLINE,
+            now_utc=NOW,
+        )
+        assert res.risk == RISK_INSUFFICIENT
+        assert all(fe.freshness == FRESHNESS_MISSING for fe in res.forecasts)
+        assert all(
+            any("MISSING_RETRIEVAL_TIMESTAMP" in f for f in fe.flags) for fe in res.forecasts
+        )
+        assert set(res.missing_forecast_waypoints) == {"noida", "jewar", "mathura", "agra"}
+
+    def test_unvalidated_forecast_units_excluded_even_when_unit_is_m(self) -> None:
+        bad_fcs = _full_corridor_forecasts(3500.0)
+        bad_fcs[1] = _fc("jewar", 3500.0, visibility_unit="m", units_validated=False)
+        res = assess_corridor_risk(
+            observations=[
+                _obs("VIDP", 3200.0, age_min=15.0, dist_km=28.5),
+                _obs("VIAG", 2800.0, age_min=20.0, dist_km=5.3),
+            ],
+            forecasts=bad_fcs,
+            connectivity=CONNECTIVITY_ONLINE,
+            now_utc=NOW,
+        )
+        assert res.risk == RISK_INSUFFICIENT
+        assert "jewar" in res.missing_forecast_waypoints
+        assert any("UNVALIDATED_FORECAST_UNITS" in f for f in res.forecasts[1].flags)
+
+    def test_upper_bound_observation_above_stop_distance_cannot_yield_lower_risk(self) -> None:
+        # e.g., M1/4SM (~402 m) is an upper bound (< 402 m); even though 402 m > 115.29 m,
+        # actual visibility could be arbitrarily small, so it must fail closed.
+        res = assess_corridor_risk(
+            observations=[
+                _obs(
+                    "VIDP",
+                    402.336,
+                    age_min=10.0,
+                    dist_km=28.5,
+                    is_upper_bound=True,
+                    qualifier="LESS_THAN",
+                ),
+                _obs("VIAG", 500.0, age_min=10.0, dist_km=5.3),
+            ],
+            forecasts=_full_corridor_forecasts(500.0),
+            connectivity=CONNECTIVITY_ONLINE,
+            now_utc=NOW,
+        )
+        assert res.risk == RISK_INSUFFICIENT
+        assert any("Upper-bound visibility" in r for r in res.rationale)
+
+    def test_threshold_validation_rejects_non_finite_bool_and_invalid_ranges(self) -> None:
+        obs = [_obs("VIDP", 3200.0, age_min=10.0)]
+        with pytest.raises(TypeError, match="freshness_threshold_minutes"):
+            assess_corridor_risk(
+                observations=obs,
+                forecasts=[],
+                connectivity=CONNECTIVITY_ONLINE,
+                now_utc=NOW,
+                freshness_threshold_minutes=True,  # type: ignore[arg-type]
+            )
+        with pytest.raises(ValueError, match="forecast_retrieval_max_age_minutes"):
+            assess_corridor_risk(
+                observations=obs,
+                forecasts=[],
+                connectivity=CONNECTIVITY_ONLINE,
+                now_utc=NOW,
+                forecast_retrieval_max_age_minutes=float("nan"),
+            )
+        with pytest.raises(ValueError, match="future_tolerance_minutes"):
+            assess_corridor_risk(
+                observations=obs,
+                forecasts=[],
+                connectivity=CONNECTIVITY_ONLINE,
+                now_utc=NOW,
+                future_tolerance_minutes=-1.0,
+            )
+        with pytest.raises(ValueError, match="max_station_distance_km"):
+            assess_corridor_risk(
+                observations=obs,
+                forecasts=[],
+                connectivity=CONNECTIVITY_ONLINE,
+                now_utc=NOW,
+                max_station_distance_km=float("inf"),
+            )
+        with pytest.raises(ValueError, match="conflict_ratio_threshold"):
+            assess_corridor_risk(
+                observations=obs,
+                forecasts=[],
+                connectivity=CONNECTIVITY_ONLINE,
+                now_utc=NOW,
+                conflict_ratio_threshold=1.0,
+            )

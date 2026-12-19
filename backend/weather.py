@@ -362,7 +362,7 @@ def parse_metar_visibility(
                 )
             elif digits == "0000":
                 prevailing = MetarVisibility(
-                    visibility_m=0.0,
+                    visibility_m=50.0,
                     is_lower_bound=False,
                     is_upper_bound=True,
                     qualifier="LESS_THAN_50M",

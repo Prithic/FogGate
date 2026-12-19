@@ -161,6 +161,22 @@ def _to_utc(dt: datetime) -> datetime:
     return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
 
 
+def _validate_threshold(
+    value: Any, name: str, *, min_value: float = 0.0, allow_equal: bool = False
+) -> float:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise TypeError(f"{name} must be a real number, got {type(value).__name__}")
+    val = float(value)
+    if not math.isfinite(val):
+        raise ValueError(f"{name} must be finite (not NaN or Inf), got {value!r}")
+    if allow_equal:
+        if val < min_value:
+            raise ValueError(f"{name} must be >= {min_value}, got {val}")
+    elif val <= min_value:
+        raise ValueError(f"{name} must be > {min_value}, got {val}")
+    return val
+
+
 def classify_connectivity(
     *,
     metar_fetch_ok: bool,
@@ -291,7 +307,10 @@ def evaluate_forecast_point(
     flags: list[str] = []
     rejected_future = False
 
-    if valid_age_min < -future_tolerance_minutes:
+    if ret_time is None:
+        flags.append("MISSING_RETRIEVAL_TIMESTAMP")
+        freshness = FRESHNESS_MISSING
+    elif valid_age_min < -future_tolerance_minutes:
         rejected_future = True
         freshness = FRESHNESS_MISSING
         flags.append(
@@ -320,15 +339,16 @@ def evaluate_forecast_point(
     else:
         freshness = FRESHNESS_FRESH
 
-    if ret_time is None:
-        flags.append("MISSING_RETRIEVAL_TIMESTAMP")
-
     vis_m = fc.visibility_m
     if fc.visibility_unit != "m":
         flags.append(f"INVALID_FORECAST_UNIT ({fc.visibility_unit!r}, expected 'm')")
         vis_m = None
-    elif vis_m is None or isinstance(vis_m, bool) or not math.isfinite(vis_m) or vis_m < 0.0:
-        flags.append(f"MISSING_OR_INVALID_FORECAST_VISIBILITY ({fc.visibility_m!r})")
+    if not fc.units_validated:
+        flags.append("UNVALIDATED_FORECAST_UNITS")
+        vis_m = None
+    if vis_m is None or isinstance(vis_m, bool) or not math.isfinite(vis_m) or vis_m < 0.0:
+        if fc.visibility_unit == "m" and fc.units_validated:
+            flags.append(f"MISSING_OR_INVALID_FORECAST_VISIBILITY ({fc.visibility_m!r})")
         vis_m = None
 
     return ForecastEvaluation(
@@ -389,12 +409,26 @@ def assess_corridor_risk(
 ) -> CorridorRiskAssessment:
     """Classify corridor fog risk fail-closed across observations and forecasts."""
     now = _to_utc(now_utc)
-    if freshness_threshold_minutes <= 0:
-        raise ValueError("freshness_threshold_minutes must be > 0")
-    if forecast_retrieval_max_age_minutes <= 0:
-        raise ValueError("forecast_retrieval_max_age_minutes must be > 0")
-    if future_tolerance_minutes < 0:
-        raise ValueError("future_tolerance_minutes must be >= 0")
+    freshness_threshold_minutes = _validate_threshold(
+        freshness_threshold_minutes, "freshness_threshold_minutes", min_value=0.0
+    )
+    forecast_retrieval_max_age_minutes = _validate_threshold(
+        forecast_retrieval_max_age_minutes,
+        "forecast_retrieval_max_age_minutes",
+        min_value=0.0,
+    )
+    future_tolerance_minutes = _validate_threshold(
+        future_tolerance_minutes,
+        "future_tolerance_minutes",
+        min_value=0.0,
+        allow_equal=True,
+    )
+    max_station_distance_km = _validate_threshold(
+        max_station_distance_km, "max_station_distance_km", min_value=0.0
+    )
+    conflict_ratio_threshold = _validate_threshold(
+        conflict_ratio_threshold, "conflict_ratio_threshold", min_value=1.0
+    )
 
     _validate_mode_provenance(mode, observations, forecasts)
 
@@ -461,6 +495,10 @@ def assess_corridor_risk(
         e.visibility_is_upper_bound
         and e.effective_visibility_m is not None
         and e.effective_visibility_m <= stop_d
+        for e in usable_fresh_obs
+    )
+    any_upper_bound_obs = any(
+        e.visibility_is_upper_bound and e.effective_visibility_m is not None
         for e in usable_fresh_obs
     )
 
@@ -592,6 +630,12 @@ def assess_corridor_risk(
         rationale.append(
             "Incomplete forecast coverage across configured corridor waypoints "
             f"(missing: {list(missing_forecast_waypoints)}); failing closed."
+        )
+    elif any_upper_bound_obs:
+        risk = RISK_INSUFFICIENT
+        rationale.append(
+            "Upper-bound visibility observation cannot establish that actual visibility "
+            "exceeds modeled stopping distance; failing closed."
         )
     else:
         risk = RISK_LOWER_ESTIMATED

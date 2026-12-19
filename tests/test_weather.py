@@ -67,7 +67,7 @@ class TestMetarVisibilityParsing:
 
     def test_0000_metric_is_upper_bound_below_50m(self) -> None:
         vis = parse_metar_visibility("METAR VIDP 180100Z 00000KT 0000 FG VV001 05/05 Q1020")
-        assert vis.visibility_m == 0.0
+        assert vis.visibility_m == 50.0
         assert vis.is_upper_bound is True
         assert vis.qualifier == "LESS_THAN_50M"
 
