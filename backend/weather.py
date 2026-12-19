@@ -39,6 +39,21 @@ VALID_PROVENANCES = frozenset(
     }
 )
 
+MODE_LIVE = "LIVE"
+MODE_REPLAY = "REPLAY"
+MODE_SIMULATION = "SIMULATION"
+VALID_MODES = frozenset({MODE_LIVE, MODE_REPLAY, MODE_SIMULATION})
+
+DISTANCE_METRIC_NEAREST_WAYPOINT = "haversine_to_nearest_sampled_waypoint"
+
+EXPECTED_OPEN_METEO_UNITS: dict[str, frozenset[str]] = {
+    "visibility": frozenset({"m"}),
+    "temperature_2m": frozenset({"°C", "C"}),
+    "dew_point_2m": frozenset({"°C", "C"}),
+    "relative_humidity_2m": frozenset({"%"}),
+    "wind_speed_10m": frozenset({"km/h"}),
+}
+
 CORRIDOR_WAYPOINTS: tuple[dict[str, Any], ...] = (
     {"id": "noida", "name": "Noida Zero Point", "lat": 28.5355, "lon": 77.3910, "km": 0.0},
     {"id": "jewar", "name": "Jewar", "lat": 28.1286, "lon": 77.5562, "km": 48.0},
@@ -92,9 +107,18 @@ class NormalizedObservation:
     raw_metar: str
     source_url: str
     provenance: str
+    retrieved_at_utc: datetime | None = None
+    distance_metric: str = DISTANCE_METRIC_NEAREST_WAYPOINT
     location_disclaimer: str = (
-        "Airport METAR observation; NOT a direct Yamuna Expressway surface measurement."
+        "Airport METAR observation; NOT a direct Yamuna Expressway surface measurement. "
+        "Distance is great-circle Haversine distance to the nearest sampled waypoint, "
+        "not perpendicular distance to the expressway polyline."
     )
+
+    @property
+    def distance_to_nearest_waypoint_km(self) -> float:
+        """Explicit alias clarifying distance is to the nearest sampled waypoint."""
+        return self.distance_to_corridor_km
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,6 +137,9 @@ class NormalizedForecastPoint:
     wind_speed_kmh: float | None
     source_url: str
     provenance: str
+    retrieved_at_utc: datetime | None = None
+    visibility_unit: str = "m"
+    units_validated: bool = False
     model_disclaimer: str = (
         "Gridded NWP model estimate from Open-Meteo; NOT a measured highway visibility reading."
     )
@@ -388,6 +415,7 @@ def normalize_awc_metar_record(
     *,
     source_url: str,
     provenance: str = PROVENANCE_LIVE_OBSERVATION,
+    retrieved_at_utc: datetime | None = None,
 ) -> NormalizedObservation:
     """Normalize a single Aviation Weather Center JSON METAR record."""
     if provenance not in VALID_PROVENANCES:
@@ -398,6 +426,15 @@ def normalize_awc_metar_record(
     lon = float(record["lon"])
     obs_ts = record.get("obsTime") if record.get("obsTime") is not None else record["reportTime"]
     observed_at_utc = _parse_utc_timestamp(obs_ts)
+    ret_at = (
+        (
+            retrieved_at_utc.replace(tzinfo=UTC)
+            if retrieved_at_utc.tzinfo is None
+            else retrieved_at_utc.astimezone(UTC)
+        )
+        if retrieved_at_utc is not None
+        else None
+    )
     raw_ob = str(record.get("rawOb") or "")
     vis = parse_metar_visibility(raw_ob, record.get("visib"))
     wp, dist_km = nearest_corridor_waypoint(lat, lon)
@@ -414,6 +451,7 @@ def normalize_awc_metar_record(
         raw_metar=raw_ob,
         source_url=source_url,
         provenance=provenance,
+        retrieved_at_utc=ret_at,
     )
 
 
@@ -424,37 +462,82 @@ def normalize_open_meteo_current(
     waypoint_name: str,
     source_url: str,
     provenance: str = PROVENANCE_LIVE_FORECAST,
+    retrieved_at_utc: datetime | None = None,
 ) -> NormalizedForecastPoint:
-    """Normalize the `current` block of an Open-Meteo response."""
+    """Normalize the `current` block of an Open-Meteo response with strict unit checks."""
     if provenance not in VALID_PROVENANCES:
         raise ValueError(f"Invalid provenance: {provenance!r}")
     current = payload.get("current")
     if not isinstance(current, dict) or "time" not in current:
         raise ValueError("Open-Meteo payload missing valid 'current' block")
 
+    units = payload.get("current_units")
+    if not isinstance(units, dict):
+        raise ValueError("Open-Meteo payload missing required 'current_units' block")
+
+    for field_name, allowed_units in EXPECTED_OPEN_METEO_UNITS.items():
+        if field_name in current:
+            actual_unit = units.get(field_name)
+            if actual_unit not in allowed_units:
+                raise ValueError(
+                    f"Unexpected Open-Meteo unit for {field_name!r}: "
+                    f"got {actual_unit!r}, expected one of {sorted(allowed_units)}"
+                )
+
+    lat = float(payload["latitude"])
+    lon = float(payload["longitude"])
+    if not (math.isfinite(lat) and -90.0 <= lat <= 90.0):
+        raise ValueError(f"Invalid Open-Meteo latitude: {lat!r}")
+    if not (math.isfinite(lon) and -180.0 <= lon <= 180.0):
+        raise ValueError(f"Invalid Open-Meteo longitude: {lon!r}")
+
     def _opt_float(val: Any) -> float | None:
         if val is None or isinstance(val, bool):
             return None
-        f = float(val)
+        try:
+            f = float(val)
+        except (TypeError, ValueError):
+            return None
         return f if math.isfinite(f) else None
 
     vis = _opt_float(current.get("visibility"))
     if vis is not None and vis < 0.0:
         vis = None
 
+    rh = _opt_float(current.get("relative_humidity_2m"))
+    if rh is not None and not (0.0 <= rh <= 100.0):
+        rh = None
+
+    wind = _opt_float(current.get("wind_speed_10m"))
+    if wind is not None and wind < 0.0:
+        wind = None
+
+    ret_at = (
+        (
+            retrieved_at_utc.replace(tzinfo=UTC)
+            if retrieved_at_utc.tzinfo is None
+            else retrieved_at_utc.astimezone(UTC)
+        )
+        if retrieved_at_utc is not None
+        else None
+    )
+
     return NormalizedForecastPoint(
         waypoint_id=waypoint_id,
         waypoint_name=waypoint_name,
-        lat=float(payload["latitude"]),
-        lon=float(payload["longitude"]),
+        lat=lat,
+        lon=lon,
         valid_at_utc=_parse_utc_timestamp(current["time"]),
         visibility_m=vis,
         temperature_c=_opt_float(current.get("temperature_2m")),
         dew_point_c=_opt_float(current.get("dew_point_2m")),
-        relative_humidity_pct=_opt_float(current.get("relative_humidity_2m")),
-        wind_speed_kmh=_opt_float(current.get("wind_speed_10m")),
+        relative_humidity_pct=rh,
+        wind_speed_kmh=wind,
         source_url=source_url,
         provenance=provenance,
+        retrieved_at_utc=ret_at,
+        visibility_unit=str(units.get("visibility", "unknown")),
+        units_validated=True,
     )
 
 
@@ -491,6 +574,7 @@ def build_simulated_40m_scenario(
             raw_metar="SIMULATED_TEST VIDP 0040 FG",
             source_url="simulated://foggate/40m-dense-fog",
             provenance=PROVENANCE_SIMULATED_TEST,
+            retrieved_at_utc=ref,
         ),
         NormalizedObservation(
             station_icao="VIAG",
@@ -512,6 +596,7 @@ def build_simulated_40m_scenario(
             raw_metar="SIMULATED_TEST VIAG 0050 FG",
             source_url="simulated://foggate/40m-dense-fog",
             provenance=PROVENANCE_SIMULATED_TEST,
+            retrieved_at_utc=ref,
         ),
     ]
     forecasts = [
@@ -528,6 +613,9 @@ def build_simulated_40m_scenario(
             wind_speed_kmh=2.0,
             source_url="simulated://foggate/40m-dense-fog",
             provenance=PROVENANCE_SIMULATED_TEST,
+            retrieved_at_utc=ref,
+            visibility_unit="m",
+            units_validated=True,
         )
         for wp in CORRIDOR_WAYPOINTS
     ]
@@ -552,9 +640,13 @@ def fetch_awc_metar(
         payload = resp.json()
         if not isinstance(payload, list):
             return [], "Unexpected non-list METAR payload"
+        retrieved_at_utc = datetime.now(UTC)
         observations = [
             normalize_awc_metar_record(
-                rec, source_url=resp.url, provenance=PROVENANCE_LIVE_OBSERVATION
+                rec,
+                source_url=resp.url,
+                provenance=PROVENANCE_LIVE_OBSERVATION,
+                retrieved_at_utc=retrieved_at_utc,
             )
             for rec in payload
         ]

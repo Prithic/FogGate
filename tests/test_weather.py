@@ -139,9 +139,17 @@ class TestSpatialAndNormalization:
         assert "NOT a direct Yamuna Expressway" in obs_vidp.location_disclaimer
 
     def test_normalize_open_meteo_current(self) -> None:
+        retrieved = datetime(2026, 12, 18, 17, 32, tzinfo=UTC)
         payload = {
             "latitude": 28.5,
             "longitude": 77.375,
+            "current_units": {
+                "visibility": "m",
+                "temperature_2m": "°C",
+                "dew_point_2m": "°C",
+                "relative_humidity_2m": "%",
+                "wind_speed_10m": "km/h",
+            },
             "current": {
                 "time": "2026-12-18T17:30",
                 "visibility": 6860.0,
@@ -157,10 +165,85 @@ class TestSpatialAndNormalization:
             waypoint_name="Noida Zero Point",
             source_url="https://api.open-meteo.com/v1/forecast",
             provenance=PROVENANCE_LIVE_FORECAST,
+            retrieved_at_utc=retrieved,
         )
         assert pt.visibility_m == 6860.0
         assert pt.valid_at_utc == datetime(2026, 12, 18, 17, 30, tzinfo=UTC)
+        assert pt.retrieved_at_utc == retrieved
+        assert pt.visibility_unit == "m"
+        assert pt.units_validated is True
         assert pt.provenance == PROVENANCE_LIVE_FORECAST
+
+    def test_normalize_open_meteo_rejects_missing_or_wrong_units(self) -> None:
+        base_payload = {
+            "latitude": 28.5,
+            "longitude": 77.375,
+            "current": {"time": "2026-12-18T17:30", "visibility": 1000.0},
+        }
+        with pytest.raises(ValueError, match="current_units"):
+            normalize_open_meteo_current(
+                base_payload,
+                waypoint_id="noida",
+                waypoint_name="Noida",
+                source_url="https://api.open-meteo.com/v1/forecast",
+            )
+        wrong_unit_payload = {
+            **base_payload,
+            "current_units": {"visibility": "km"},
+        }
+        with pytest.raises(ValueError, match="Unexpected Open-Meteo unit"):
+            normalize_open_meteo_current(
+                wrong_unit_payload,
+                waypoint_id="noida",
+                waypoint_name="Noida",
+                source_url="https://api.open-meteo.com/v1/forecast",
+            )
+
+    def test_normalize_open_meteo_rejects_non_finite_coords_and_filters_bad_values(self) -> None:
+        payload = {
+            "latitude": 28.5,
+            "longitude": 77.375,
+            "current_units": {
+                "visibility": "m",
+                "relative_humidity_2m": "%",
+                "wind_speed_10m": "km/h",
+            },
+            "current": {
+                "time": "2026-12-18T17:30",
+                "visibility": "not-a-number",
+                "relative_humidity_2m": 150,
+                "wind_speed_10m": -3.0,
+            },
+        }
+        pt = normalize_open_meteo_current(
+            payload,
+            waypoint_id="noida",
+            waypoint_name="Noida",
+            source_url="https://api.open-meteo.com/v1/forecast",
+        )
+        assert pt.visibility_m is None
+        assert pt.relative_humidity_pct is None
+        assert pt.wind_speed_kmh is None
+
+        bad_coord = {**payload, "latitude": float("nan")}
+        with pytest.raises(ValueError, match="latitude"):
+            normalize_open_meteo_current(
+                bad_coord,
+                waypoint_id="noida",
+                waypoint_name="Noida",
+                source_url="https://api.open-meteo.com/v1/forecast",
+            )
+
+    def test_observation_exposes_nearest_waypoint_distance_metric(self) -> None:
+        fixture = json.loads(Path("data/fixtures/metar_sample.json").read_text(encoding="utf-8"))
+        obs_vidp = normalize_awc_metar_record(
+            fixture[0],
+            source_url="https://aviationweather.gov/api/data/metar?ids=VIDP,VIAG&format=json",
+            provenance=PROVENANCE_LIVE_OBSERVATION,
+        )
+        assert obs_vidp.distance_to_nearest_waypoint_km == obs_vidp.distance_to_corridor_km
+        assert obs_vidp.distance_metric == "haversine_to_nearest_sampled_waypoint"
+        assert "nearest sampled waypoint" in obs_vidp.location_disclaimer
 
     def test_simulated_40m_scenario_explicitly_tagged(self) -> None:
         ref = datetime(2026, 12, 18, 1, 0, tzinfo=UTC)
@@ -169,4 +252,5 @@ class TestSpatialAndNormalization:
         assert len(fcs) == 4
         assert all(o.provenance == PROVENANCE_SIMULATED_TEST for o in obs)
         assert all(f.provenance == PROVENANCE_SIMULATED_TEST for f in fcs)
+        assert all(f.retrieved_at_utc == ref and f.units_validated for f in fcs)
         assert obs[0].visibility.visibility_m == 40.0
