@@ -666,3 +666,45 @@ class TestLivePipelineAndEvidenceExpiry:
         )
         assert replay["receipt"]["replayed"] is True
         assert replay["receipt"]["resulting_version"] == e1["receipt"]["resulting_version"] == 2
+
+    def test_newly_fetched_hazard_denies_request_review_on_previously_lower_risk_trip(
+        self, tmp_path: Path
+    ) -> None:
+        from datetime import timedelta
+
+        t0 = datetime(2026, 12, 19, 6, 0, tzinfo=UTC)
+        t1 = t0 + timedelta(minutes=10)
+        vis_state = [3500.0]
+        time_state = [t0]
+
+        store = InMemoryLedgerStore(cache_dir=tmp_path)
+        svc = FogGateService(
+            store,
+            live_fetcher=lambda: self._make_live_feed(time_state[0], vis_m=vis_state[0]),  # type: ignore[arg-type,return-value]
+        )
+        tid = svc.create_trip(mode="LIVE", idempotency_key="nh-c1", now_utc=t0)["trip"]["trip_id"]
+        ev = svc.evaluate_trip(
+            trip_id=tid, expected_version=1, idempotency_key="nh-e1", scenario="live", now_utc=t0
+        )
+        assert ev["trip"]["risk"] == "LOWER_ESTIMATED_RISK"
+        assert svc.get_audit(tid)["count"] == 2
+
+        # Weather deteriorates to 45 m dense fog while connectivity remains ONLINE
+        vis_state[0] = 45.0
+        time_state[0] = t1
+
+        # Dispatcher requests review -> authoritative live refresh detects HIGH_RISK -> Cedar DENY!
+        with pytest.raises(PolicyDeniedError) as exc_info:
+            svc.apply_decision(
+                trip_id=tid,
+                action="REQUEST_REVIEW",
+                expected_version=2,
+                idempotency_key="nh-rev-denied",
+                now_utc=t1,
+            )
+        assert exc_info.value.details.get("decision") == "DENY"
+        # No inappropriate transition and no duplicate/partial audit mutation
+        after = svc.get_trip(tid, now_utc=t1)["trip"]
+        assert after["version"] == 2
+        assert after["decision"] == "PLANNED"
+        assert svc.get_audit(tid)["count"] == 2

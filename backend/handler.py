@@ -116,6 +116,23 @@ def _route_request(event: dict[str, Any], service: FogGateService) -> dict[str, 
             },
         )
 
+    if method == "GET" and path == "/benchmark":
+        bench_path = (
+            Path(__file__).resolve().parent.parent
+            / "evidence"
+            / "benchmarks"
+            / "metar_vs_open_meteo.json"
+        )
+        if not bench_path.exists():
+            return _json_response(
+                404,
+                {
+                    "error_code": "BENCHMARK_NOT_FOUND",
+                    "message": "Benchmark evidence artifact has not been generated yet.",
+                },
+            )
+        return _json_response(200, json.loads(bench_path.read_text(encoding="utf-8")))
+
     if method == "GET" and path == "/corridor/status":
         mode = str(query.get("mode") or MODE_SIMULATION).upper()
         profile = str(query.get("profile") or "damp").lower()

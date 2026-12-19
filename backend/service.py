@@ -136,19 +136,45 @@ class FogGateService:
         *,
         refresh_connectivity: bool = False,
     ) -> tuple[AuthoritativeEvidenceState, float | None, bool]:
-        """Recalculate ALL required evidence age, conflicts, and (when requested) connectivity.
+        """Recalculate ALL required evidence age, conflicts, and (when requested) live risk.
 
-        Never trusts stored freshness indefinitely and checks every observation, required
-        corridor waypoint forecast (valid + retrieval age), and unresolved source conflicts.
+        Never trusts stored freshness or stored lower-risk classifications indefinitely.
+        When `refresh_connectivity=True` on a LIVE trip (e.g., before REQUEST_REVIEW),
+        runs the full authoritative `_assess_corridor` pipeline so a newly fetched hazard
+        immediately denies review eligibility without mutating trip or audit state.
         """
-        connectivity = trip.connectivity
         if refresh_connectivity and trip.mode == MODE_LIVE:
-            live_res = self._live_fetcher()
-            connectivity = classify_connectivity(
-                metar_fetch_ok=live_res.metar_ok,
-                forecast_fetch_ok=live_res.forecast_ok,
+            prof = DRY_PROFILE if "dry" in trip.profile_name else DAMP_PROFILE
+            live_assessment, _, live_epoch = self._assess_corridor(
+                mode=MODE_LIVE,
+                reference_speed_kmh=trip.reference_speed_kmh,
+                profile=prof,
+                now=now,
+            )
+            live_age = (now.timestamp() - live_epoch) / 60.0 if live_epoch is not None else None
+            live_expired = (
+                live_assessment.freshness != "FRESH"
+                or live_age is None
+                or live_age > self.freshness_threshold_minutes
+            )
+            eff_risk = live_assessment.risk
+            if (
+                live_assessment.connectivity != CONNECTIVITY_ONLINE
+                or live_assessment.sources_conflict
+                or live_expired
+            ) and eff_risk == RISK_LOWER_ESTIMATED:
+                eff_risk = RISK_INSUFFICIENT
+            return (
+                AuthoritativeEvidenceState(
+                    connectivity=live_assessment.connectivity,
+                    freshness=live_assessment.freshness,
+                    risk=eff_risk,
+                ),
+                live_age,
+                live_expired,
             )
 
+        connectivity = trip.connectivity
         assessment = trip.last_assessment
         if not isinstance(assessment, dict) or trip.latest_observation_epoch is None:
             return (
