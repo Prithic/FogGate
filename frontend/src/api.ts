@@ -162,6 +162,29 @@ export interface ConcurrencyDemoResult {
   note: string;
 }
 
+export interface BenchmarkReport {
+  executed_at_utc: string;
+  stations: string[];
+  station_sample_counts: Record<string, number>;
+  observation_time_range_utc: string[];
+  model_source: string;
+  timestamp_matching_method: string;
+  rows_csv: string;
+  retrieved_observations: number;
+  matched_exact_samples: number;
+  excluded_samples: number;
+  missing_data_rate: number;
+  mean_absolute_error_m: number | null;
+  median_absolute_error_m: number | null;
+  signed_bias_model_minus_obs_m: number | null;
+  low_visibility_threshold_disagreements: Record<
+    string,
+    { total: number; obs_below_model_above: number; model_below_obs_above: number }
+  >;
+  independent_csv_recalculation_verified: boolean;
+  limitations: string[];
+}
+
 export interface ApiErrorPayload {
   error_code: string;
   message: string;
@@ -206,6 +229,7 @@ export interface IdempotencyReceipt {
 export const api = {
   getCorridorStatus: (mode: Mode, speedKmh = 75, signal?: AbortSignal) =>
     req<CorridorStatusResponse>(`/corridor/status?mode=${mode}&speed_kmh=${speedKmh}`, { signal }),
+  getBenchmark: () => req<BenchmarkReport>("/benchmark"),
   getTrip: (tripId: string) => req<{ trip: TripRecord }>(`/trips/${tripId}`),
   createTrip: (mode: Mode, referenceSpeedKmh = 75, idempotencyKey?: string) => {
     const key = idempotencyKey ?? uidKey("create");
