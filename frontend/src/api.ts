@@ -1,0 +1,236 @@
+export type Mode = "SIMULATION" | "LIVE" | "REPLAY";
+
+export interface PolicyOutcome {
+  allowed: boolean;
+  decision: "ALLOW" | "DENY";
+  determining_policies: string[];
+  errors: string[];
+  explanation: string;
+  implementation: string;
+  policy_version: string;
+}
+
+export interface ObservationEval {
+  station_icao: string;
+  provenance: string;
+  observed_at_utc: string;
+  retrieved_at_utc: string | null;
+  age_minutes: number;
+  freshness: string;
+  rejected_future: boolean;
+  nearest_waypoint_id: string;
+  nearest_waypoint_name: string;
+  distance_to_nearest_waypoint_km: number;
+  distance_metric: string;
+  within_corridor_radius: boolean;
+  effective_visibility_m: number | null;
+  visibility_is_lower_bound: boolean;
+  visibility_is_upper_bound: boolean;
+  visibility_qualifier: string;
+  visibility_source_unit: string;
+  visibility_raw_token: string | null;
+  directional_visibility_m: number | null;
+  directional_token: string | null;
+  flags: string[];
+}
+
+export interface ForecastEval {
+  waypoint_id: string;
+  waypoint_name: string;
+  provenance: string;
+  valid_at_utc: string;
+  retrieved_at_utc: string | null;
+  valid_age_minutes: number;
+  retrieval_age_minutes: number | null;
+  freshness: string;
+  rejected_future: boolean;
+  visibility_m: number | null;
+  visibility_unit: string;
+  units_validated: boolean;
+  flags: string[];
+}
+
+export interface Assessment {
+  evaluated_at_utc: string;
+  mode: Mode;
+  connectivity: "ONLINE" | "OFFLINE" | "DEGRADED";
+  freshness: "FRESH" | "STALE" | "MISSING";
+  risk: "HIGH_RISK" | "INSUFFICIENT_EVIDENCE" | "LOWER_ESTIMATED_RISK";
+  reference_speed_kmh: number;
+  profile_name: string;
+  modeled_stopping_distance_m: number;
+  minimum_fresh_visibility_m: number | null;
+  visibility_margin_m: number | null;
+  display: {
+    modeled_stopping_distance_m: number;
+    minimum_fresh_visibility_m: number | null;
+    visibility_margin_m: number | null;
+  };
+  sources_conflict: boolean;
+  conflict_details: string[];
+  spatial_uncertainty_notes: string[];
+  required_waypoint_ids: string[];
+  covered_forecast_waypoints: string[];
+  missing_forecast_waypoints: string[];
+  rationale: string[];
+  observations: ObservationEval[];
+  forecasts: ForecastEval[];
+  disclaimer: string;
+}
+
+export interface PhysicsComparison {
+  profile: string;
+  reaction_time_s: number;
+  friction_mu: number;
+  visibility_m: number;
+  reference_speed_kmh: number;
+  display: {
+    reaction_distance_m: number;
+    braking_distance_m: number;
+    stopping_distance_m: number;
+    visibility_margin_m: number;
+    visibility_speed_bound_kmh: number;
+  };
+}
+
+export interface CorridorStatusResponse {
+  corridor: {
+    id: string;
+    name: string;
+    length_km: number;
+    waypoints: { id: string; name: string; lat: number; lon: number; km: number }[];
+  };
+  assessment: Assessment;
+  physics: {
+    damp: PhysicsComparison | null;
+    dry: PhysicsComparison | null;
+  };
+  storage_backend: string;
+  storage_is_persistent: boolean;
+}
+
+export interface TripRecord {
+  trip_id: string;
+  mode: Mode;
+  departure_label: string;
+  reference_speed_kmh: number;
+  profile_name: string;
+  version: number;
+  decision: "PLANNED" | "HELD" | "REVIEW_REQUIRED" | "CANCELLED";
+  risk: "HIGH_RISK" | "INSUFFICIENT_EVIDENCE" | "LOWER_ESTIMATED_RISK";
+  connectivity: "ONLINE" | "OFFLINE" | "DEGRADED";
+  freshness: "FRESH" | "STALE" | "MISSING";
+  last_action: string;
+  risk_acknowledged: boolean;
+  last_assessment: Assessment | null;
+  updated_at_utc: string;
+  storage_backend: string;
+  storage_is_persistent: boolean;
+}
+
+export interface AuditEvent {
+  event_id: string;
+  trip_id: string;
+  version: number;
+  action: string;
+  principal: string;
+  decision_before: string | null;
+  decision_after: string;
+  policy_decision: string;
+  determining_policies: string[];
+  policy_explanation: string;
+  idempotency_key: string;
+  payload_hash: string;
+  created_at_utc: string;
+}
+
+export interface ConcurrencyDemoResult {
+  trip_id: string;
+  target_version: number;
+  final_version: number | null;
+  threads: number;
+  outcomes: Record<string, number>;
+  storage_backend: string;
+  storage_is_persistent: boolean;
+  note: string;
+}
+
+export interface ApiErrorPayload {
+  error_code: string;
+  message: string;
+  details?: Partial<PolicyOutcome> & Record<string, unknown>;
+}
+
+const API_BASE = "/api";
+
+async function req<T>(
+  path: string,
+  options?: RequestInit,
+): Promise<{ ok: true; data: T } | { ok: false; status: number; error: ApiErrorPayload }> {
+  const resp = await fetch(`${API_BASE}${path}`, {
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...(options?.headers || {}),
+    },
+  });
+  const body = await resp.json();
+  if (!resp.ok) {
+    return { ok: false, status: resp.status, error: body as ApiErrorPayload };
+  }
+  return { ok: true, data: body as T };
+}
+
+export function uidKey(prefix: string): string {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+export const api = {
+  getCorridorStatus: (mode: Mode, speedKmh = 75) =>
+    req<CorridorStatusResponse>(`/corridor/status?mode=${mode}&speed_kmh=${speedKmh}`),
+  createTrip: (mode: Mode, referenceSpeedKmh = 75) =>
+    req<{ trip: TripRecord }>("/trips", {
+      method: "POST",
+      headers: { "Idempotency-Key": uidKey("create") },
+      body: JSON.stringify({
+        mode,
+        departure_label: "05:30 IST Noida → Agra",
+        reference_speed_kmh: referenceSpeedKmh,
+        profile: "damp",
+      }),
+    }),
+  evaluateTrip: (tripId: string, expectedVersion: number) =>
+    req<{ trip: TripRecord; assessment: Assessment; policy: PolicyOutcome }>(
+      `/trips/${tripId}/evaluate`,
+      {
+        method: "POST",
+        headers: { "Idempotency-Key": uidKey("eval") },
+        body: JSON.stringify({
+          expected_version: expectedVersion,
+          scenario: "simulated_40m",
+        }),
+      },
+    ),
+  decideTrip: (
+    tripId: string,
+    expectedVersion: number,
+    action: "HOLD" | "ACKNOWLEDGE_RISK" | "REQUEST_REVIEW" | "CANCEL",
+    note = "",
+  ) =>
+    req<{ trip: TripRecord; policy: PolicyOutcome | null }>(`/trips/${tripId}/decision`, {
+      method: "POST",
+      headers: { "Idempotency-Key": uidKey(action.toLowerCase()) },
+      body: JSON.stringify({
+        expected_version: expectedVersion,
+        action,
+        note,
+      }),
+    }),
+  getAudit: (tripId: string) =>
+    req<{ trip_id: string; events: AuditEvent[]; count: number }>(`/trips/${tripId}/audit`),
+  runConcurrencyDemo: (tripId: string, threads = 20) =>
+    req<ConcurrencyDemoResult>(`/dev/trips/${tripId}/concurrency-demo`, {
+      method: "POST",
+      body: JSON.stringify({ threads }),
+    }),
+};
