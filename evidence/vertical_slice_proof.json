@@ -1,84 +1,82 @@
 {
-  "executed_at_utc": "2026-12-19T17:38:20.510658+00:00",
-  "api_base": "http://127.0.0.1:8080",
-  "scenarios": {
-    "scenario_1_live_weather": {
-      "status_code": 200,
-      "connectivity": "OFFLINE",
+  "executed_at_utc": "2026-12-19T18:17:25.259882+00:00",
+  "endpoint": "http://127.0.0.1:18080",
+  "table_name": "foggate_vs_66cc552a06",
+  "storage_backend": "extenddb_1_0",
+  "storage_is_persistent": true,
+  "sections": {
+    "1_live_dual_feed_probe": {
+      "connectivity": "ONLINE",
       "freshness": "FRESH",
       "risk": "INSUFFICIENT_EVIDENCE",
       "observation_count": 2,
-      "forecast_count": 1,
       "covered_forecast_waypoints": [
-        "jewar"
-      ],
-      "missing_forecast_waypoints": [
-        "noida",
+        "agra",
+        "jewar",
         "mathura",
-        "agra"
+        "noida"
       ],
-      "source_failures": [
-        "AWC METAR fetch failed: ConnectionError: ('Connection aborted.', RemoteDisconnected('Remote end closed connection without response'))",
-        "Open-Meteo[noida] failed: ReadTimeout: HTTPSConnectionPool(host='api.open-meteo.com', port=443): Read timed out. (read timeout=10.0)",
-        "Open-Meteo[mathura] failed: ReadTimeout: HTTPSConnectionPool(host='api.open-meteo.com', port=443): Read timed out. (read timeout=10.0)",
-        "Open-Meteo[agra] failed: ReadTimeout: HTTPSConnectionPool(host='api.open-meteo.com', port=443): Read timed out. (read timeout=10.0)"
-      ],
-      "storage_backend": "extenddb_1_0",
+      "missing_forecast_waypoints": [],
+      "source_failures": [],
+      "dual_feed_complete": true,
+      "degraded_handled_fail_closed": false,
       "passed": true
     },
-    "scenario_2_simulated_40m_fog": {
-      "status_code": 200,
+    "2_explicit_offline_resilience": {
+      "connectivity": "OFFLINE",
+      "freshness": "FRESH",
+      "risk": "HIGH_RISK",
+      "cached_observation_age_minutes": 30.0,
+      "passed": true
+    },
+    "3_simulated_dense_fog_40m": {
       "damp_stopping_distance_m": 115.29,
       "visibility_margin_m": -75.29,
-      "trip_id": "trip-56770697",
-      "create_status": 201,
-      "evaluate_status": 200,
       "evaluated_risk": "HIGH_RISK",
-      "review_status": 403,
-      "review_error_code": "POLICY_DENIED",
-      "review_determining_policies": [
+      "passed": true
+    },
+    "4_cedar_authorization_denial": {
+      "request_review_denied": true,
+      "determining_policies": [
         "policy2"
       ],
       "passed": true
     },
-    "scenario_3_transactional_concurrency": {
-      "race_status": 200,
+    "5_newer_hazard_vs_stale_human_ack": {
+      "note": "Controlled synthetic transition fixture (not highway ground truth).",
+      "review_granted_at_v3": true,
+      "decision_after_newer_hazard_v4": "HELD",
+      "risk_after_newer_hazard_v4": "HIGH_RISK",
+      "stale_human_ack_v3_rejected": true,
+      "passed": true
+    },
+    "6_transactional_contention_20_threads": {
       "target_version": 2,
       "final_version": 3,
       "outcomes": {
         "conditional_conflict": 19,
         "committed": 1
       },
-      "storage_backend": "extenddb_1_0",
-      "storage_is_persistent": true,
-      "stale_ack_status": 403,
-      "stale_ack_error_code": "POLICY_DENIED",
-      "audit_count": 3,
+      "total_accounted": 20,
+      "unexpected_errors": 0,
+      "audit_delta": 1,
       "passed": true
     },
-    "scenario_4_durable_idempotency": {
+    "7_durable_idempotency": {
       "create_replay_same_trip_id": true,
-      "create_replay_flag": true,
-      "ack_first_version": 4,
-      "ack_replay_flag": true,
-      "ack_replay_version": 4,
+      "create_replayed": true,
+      "decision_v4": 4,
+      "decision_replayed": true,
+      "payload_mismatch_rejected": true,
       "audit_count_unchanged_at_4": true,
       "passed": true
     },
-    "scenario_5_restart_persistence": {
-      "trip_status_after_restart": 200,
-      "trip_version_after_restart": 4,
-      "trip_decision_after_restart": "HELD",
-      "audit_count_after_restart": 4,
+    "8_db_and_app_restart_recovery": {
+      "recovered_version": 4,
+      "recovered_decision": "HELD",
+      "recovered_audit_count": 4,
+      "post_restart_idempotency_replayed": true,
       "passed": true
-    }
-  },
-  "health": {
-    "status_code": 200,
-    "body": {
-      "status": "ok",
-      "storage_backend": "extenddb_1_0",
-      "storage_is_persistent": true
     }
   },
   "all_passed": true

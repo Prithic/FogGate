@@ -12,6 +12,7 @@ Globals:
         FOGGATE_DB_ENDPOINT: ""
         FOGGATE_DB_TABLE: foggate_ledger
         FOGGATE_DB_LABEL: extenddb
+        FOGGATE_CACHE_DIR: /tmp/foggate-cache
         FOGGATE_ENABLE_DEV_ROUTES: "0"
 
 Resources:
