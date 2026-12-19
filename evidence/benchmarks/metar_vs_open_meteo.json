@@ -1,31 +1,47 @@
 {
-  "executed_at_utc": "2026-12-19T18:19:31.769639+00:00",
+  "executed_at_utc": "2026-12-19T18:44:33.054569+00:00",
   "stations": [
     "VIDP",
     "VIAG"
   ],
-  "window_dates_utc": [
-    "2026-12-16",
-    "2026-12-19"
+  "station_sample_counts": {
+    "VIDP": 96,
+    "VIAG": 45
+  },
+  "observation_time_range_utc": [
+    "2026-12-17T19:00:00+00:00",
+    "2026-12-19T18:30:00+00:00"
   ],
   "metar_source_url": "https://aviationweather.gov/api/data/metar?ids=VIDP%2CVIAG&hours=48&format=json",
   "model_source": "Open-Meteo Historical Forecast API (hourly visibility, m)",
   "timestamp_matching_method": "Nearest UTC hour within +/-30 minutes",
+  "rows_csv": "evidence/benchmarks/metar_vs_open_meteo_rows.csv",
   "retrieved_observations": 141,
   "matched_exact_samples": 141,
   "excluded_samples": 0,
   "excluded_reasons": {},
+  "missing_data_denominator": 141,
   "missing_data_rate": 0.0,
-  "mean_absolute_error_m": 4096.74,
+  "mean_absolute_error_m": 4099.15,
   "median_absolute_error_m": 3860.0,
-  "signed_bias_model_minus_obs_m": 4096.74,
+  "signed_bias_model_minus_obs_m": 4099.15,
   "low_visibility_threshold_disagreements": {
-    "below_500m": 5,
-    "below_1000m": 18
+    "below_500m": {
+      "total": 5,
+      "obs_below_model_above": 5,
+      "model_below_obs_above": 0
+    },
+    "below_1000m": {
+      "total": 18,
+      "obs_below_model_above": 18,
+      "model_below_obs_above": 0
+    }
   },
+  "independent_csv_recalculation_verified": true,
   "limitations": [
     "Compares airport METAR visibility against Open-Meteo grid estimates at airport coordinates.",
     "Does NOT measure direct Yamuna Expressway surface visibility.",
+    "Does NOT evaluate a fixed forecast lead time.",
     "Censored lower-bound METAR reports (CAVOK, 9999) are excluded from exact error metrics.",
     "Positive signed bias means the NWP forecast model overestimated visibility relative to METAR."
   ]
