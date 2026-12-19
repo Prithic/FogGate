@@ -130,37 +130,114 @@ class FogGateService:
         self.freshness_threshold_minutes = freshness_threshold_minutes
 
     def _effective_evidence(
-        self, trip: TripRecord, now: datetime
+        self,
+        trip: TripRecord,
+        now: datetime,
+        *,
+        refresh_connectivity: bool = False,
     ) -> tuple[AuthoritativeEvidenceState, float | None, bool]:
-        """Recalculate evidence age and freshness at `now` instead of trusting stored flags."""
-        if trip.latest_observation_epoch is None:
+        """Recalculate ALL required evidence age, conflicts, and (when requested) connectivity.
+
+        Never trusts stored freshness indefinitely and checks every observation, required
+        corridor waypoint forecast (valid + retrieval age), and unresolved source conflicts.
+        """
+        connectivity = trip.connectivity
+        if refresh_connectivity and trip.mode == MODE_LIVE:
+            live_res = self._live_fetcher()
+            connectivity = classify_connectivity(
+                metar_fetch_ok=live_res.metar_ok,
+                forecast_fetch_ok=live_res.forecast_ok,
+            )
+
+        assessment = trip.last_assessment
+        if not isinstance(assessment, dict) or trip.latest_observation_epoch is None:
             return (
                 AuthoritativeEvidenceState(
-                    connectivity=trip.connectivity,
+                    connectivity=connectivity,
                     freshness=FRESHNESS_MISSING,
                     risk=RISK_INSUFFICIENT,
                 ),
                 None,
                 True,
             )
-        age_minutes = (now.timestamp() - float(trip.latest_observation_epoch)) / 60.0
-        if age_minutes > self.freshness_threshold_minutes:
+
+        # Compute worst (oldest) age across all required evidence items
+        obs_list = assessment.get("observations") or []
+        fc_list = assessment.get("forecasts") or []
+        required_wps = set(
+            assessment.get("required_waypoint_ids") or [wp["id"] for wp in CORRIDOR_WAYPOINTS]
+        )
+
+        ages: list[float] = []
+        any_required_expired = False
+
+        if not obs_list:
+            any_required_expired = True
+        else:
+            for item in obs_list:
+                obs_ts = item.get("observed_at_utc")
+                if not obs_ts:
+                    any_required_expired = True
+                    continue
+                age_min = (now - datetime.fromisoformat(obs_ts)).total_seconds() / 60.0
+                ages.append(age_min)
+                if age_min > self.freshness_threshold_minutes:
+                    any_required_expired = True
+
+        covered_fresh_wps: set[str] = set()
+        for fc in fc_list:
+            wp_id = fc.get("waypoint_id")
+            valid_ts = fc.get("valid_at_utc")
+            ret_ts = fc.get("retrieved_at_utc")
+            if not wp_id or not valid_ts or not ret_ts:
+                any_required_expired = True
+                continue
+            valid_age = (now - datetime.fromisoformat(valid_ts)).total_seconds() / 60.0
+            ret_age = (now - datetime.fromisoformat(ret_ts)).total_seconds() / 60.0
+            ages.append(max(valid_age, ret_age))
+            if (
+                valid_age <= self.freshness_threshold_minutes
+                and ret_age <= self.freshness_threshold_minutes
+            ):
+                covered_fresh_wps.add(wp_id)
+            else:
+                any_required_expired = True
+
+        if not required_wps.issubset(covered_fresh_wps):
+            any_required_expired = True
+
+        worst_age = (
+            max(ages) if ages else (now.timestamp() - float(trip.latest_observation_epoch)) / 60.0
+        )
+        if worst_age > self.freshness_threshold_minutes:
+            any_required_expired = True
+
+        unresolved_conflict = bool(assessment.get("sources_conflict"))
+
+        if any_required_expired:
             return (
                 AuthoritativeEvidenceState(
-                    connectivity=trip.connectivity,
+                    connectivity=connectivity,
                     freshness=FRESHNESS_STALE,
                     risk=RISK_INSUFFICIENT,
                 ),
-                age_minutes,
+                worst_age,
                 True,
             )
+
+        effective_risk = trip.risk
+        if (
+            connectivity != CONNECTIVITY_ONLINE or unresolved_conflict
+        ) and effective_risk == RISK_LOWER_ESTIMATED:
+            effective_risk = RISK_INSUFFICIENT
+
         return (
             AuthoritativeEvidenceState(
-                connectivity=trip.connectivity,
+                connectivity=connectivity,
                 freshness=trip.freshness,
-                risk=trip.risk,
+                risk=effective_risk,
             ),
-            age_minutes,
+            worst_age,
             False,
         )
 
@@ -212,41 +289,49 @@ class FogGateService:
             live_res = self._live_fetcher()
             source_failures.extend(live_res.source_failures)
 
-            obs = list(live_res.observations)
+            # 1. Load prior METAR cache FIRST; older incoming live observations NEVER supersede
+            #    newer cached observations for the same station.
             cached_obs_raw = self.store.load_evidence_cache("live_metar_latest")
             cached_obs = (
                 self._restore_cached_observations(cached_obs_raw["observations"])
                 if cached_obs_raw and cached_obs_raw.get("observations")
                 else []
             )
-            if obs:
-                # Merge any missing cached station so partial failure never hides a cached hazard
-                live_icaos = {o.station_icao for o in obs}
-                merged_obs = list(obs)
-                for co in cached_obs:
-                    if co.station_icao not in live_icaos:
-                        merged_obs.append(co)
-                # Save only non-older observations back to cache
-                cache_by_icao: dict[str, NormalizedObservation] = {
-                    co.station_icao: co for co in cached_obs
-                }
-                for lo in obs:
-                    prev = cache_by_icao.get(lo.station_icao)
-                    if prev is None or lo.observed_at_utc >= prev.observed_at_utc:
-                        cache_by_icao[lo.station_icao] = lo
+            obs_by_icao: dict[str, NormalizedObservation] = {
+                co.station_icao: co for co in cached_obs
+            }
+            for lo in live_res.observations:
+                prev = obs_by_icao.get(lo.station_icao)
+                if prev is None or lo.observed_at_utc >= prev.observed_at_utc:
+                    obs_by_icao[lo.station_icao] = lo
+            obs = list(obs_by_icao.values())
+            if live_res.observations:
                 self.store.save_evidence_cache(
                     "live_metar_latest",
                     {
                         "cached_at_utc": now.isoformat(),
-                        "observations": [asdict(o) for o in cache_by_icao.values()],
+                        "observations": [asdict(o) for o in obs],
                     },
                 )
-                obs = merged_obs
-            else:
-                obs = cached_obs
 
-            fcs = list(live_res.forecasts)
-            if fcs:
+            # 2. Load prior forecast cache FIRST before saving partial live responses.
+            #    Merge by waypoint_id keeping newer valid/retrieval timestamps and clearly
+            #    distinguishing cached waypoints from newly retrieved waypoints.
+            cached_fc_raw = self.store.load_evidence_cache("live_forecast_latest")
+            cached_fcs = (
+                self._restore_cached_forecasts(cached_fc_raw["forecasts"])
+                if cached_fc_raw and cached_fc_raw.get("forecasts")
+                else []
+            )
+            fc_by_wp: dict[str, NormalizedForecastPoint] = {cf.waypoint_id: cf for cf in cached_fcs}
+            freshly_retrieved_wps: set[str] = set()
+            for lf in live_res.forecasts:
+                prev_fc = fc_by_wp.get(lf.waypoint_id)
+                if prev_fc is None or lf.valid_at_utc >= prev_fc.valid_at_utc:
+                    fc_by_wp[lf.waypoint_id] = lf
+                    freshly_retrieved_wps.add(lf.waypoint_id)
+            fcs = list(fc_by_wp.values())
+            if live_res.forecasts:
                 self.store.save_evidence_cache(
                     "live_forecast_latest",
                     {
@@ -254,14 +339,12 @@ class FogGateService:
                         "forecasts": [asdict(f) for f in fcs],
                     },
                 )
-            if len(fcs) < len(CORRIDOR_WAYPOINTS):
-                cached_fc = self.store.load_evidence_cache("live_forecast_latest")
-                if cached_fc and cached_fc.get("forecasts"):
-                    live_wp_ids = {f.waypoint_id for f in fcs}
-                    restored_fcs = self._restore_cached_forecasts(cached_fc["forecasts"])
-                    for rf in restored_fcs:
-                        if rf.waypoint_id not in live_wp_ids:
-                            fcs.append(rf)
+            cached_fallback_wps = sorted(set(fc_by_wp.keys()) - freshly_retrieved_wps)
+            if cached_fallback_wps and live_res.forecasts:
+                source_failures.append(
+                    f"Forecast waypoint(s) {cached_fallback_wps} served from prior cache "
+                    "(original valid/retrieval timestamps preserved)."
+                )
 
             connectivity = classify_connectivity(
                 metar_fetch_ok=live_res.metar_ok,
@@ -564,14 +647,17 @@ class FogGateService:
             profile_key, DRY_PROFILE if "dry" in trip.profile_name else DAMP_PROFILE
         )
 
+        # Hash ONLY caller request inputs so retries do not depend on mutable trip speed/profile
         payload_hash = canonical_payload_hash(
             {
                 "op": "APPLY_EVALUATION",
                 "trip_id": trip_id,
                 "expected_version": expected_version,
                 "scenario": resolved_scenario,
-                "reference_speed_kmh": speed,
-                "profile": prof.name,
+                "requested_reference_speed_kmh": (
+                    float(reference_speed_kmh) if reference_speed_kmh is not None else None
+                ),
+                "requested_profile_key": profile_key,
             }
         )
 
@@ -723,8 +809,11 @@ class FogGateService:
                 "receipt": asdict(replace(existing, replayed=True)),
             }
 
-        # Recalculate evidence age at action time; never trust stored freshness indefinitely
-        effective_evidence, _, _ = self._effective_evidence(trip, now)
+        # Recalculate ALL required evidence age at action time; for REQUEST_REVIEW on LIVE trips,
+        # refresh authoritative connectivity first so offline/degraded feeds deny review eligibility
+        effective_evidence, _, _ = self._effective_evidence(
+            trip, now, refresh_connectivity=(action == "REQUEST_REVIEW")
+        )
 
         policy_res = evaluate_policy(
             principal=DISPATCHER_PRINCIPAL,

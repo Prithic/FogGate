@@ -511,3 +511,158 @@ class TestLivePipelineAndEvidenceExpiry:
         assert s2["assessment"]["freshness"] == "FRESH"
         assert s2["assessment"]["risk"] == "HIGH_RISK"
         assert s2["assessment"]["observations"][0]["age_minutes"] == pytest.approx(25.0, abs=0.1)
+
+    def test_partial_live_forecast_preserves_prior_cached_waypoints_with_timestamps(
+        self, tmp_path: Path
+    ) -> None:
+        from datetime import timedelta
+
+        from backend.weather import LiveFeedResult
+
+        t0 = datetime(2026, 12, 19, 6, 0, tzinfo=UTC)
+        t1 = t0 + timedelta(minutes=20)
+        full_feed = self._make_live_feed(t0, vis_m=3500.0)
+        partial_feed = LiveFeedResult(
+            observations=full_feed.observations,  # type: ignore[attr-defined]
+            forecasts=(full_feed.forecasts[0],),  # type: ignore[attr-defined]  # only noida
+            metar_ok=True,
+            forecast_ok=False,
+            source_failures=("Open-Meteo[jewar,mathura,agra] timeout",),
+            retrieved_at_utc=t1,
+        )
+        feeds = [full_feed, partial_feed]
+        store = InMemoryLedgerStore(cache_dir=tmp_path)
+        svc = FogGateService(store, live_fetcher=lambda: feeds.pop(0))  # type: ignore[arg-type,return-value]
+
+        svc.get_corridor_status(mode="LIVE", now_utc=t0)
+        res = svc.get_corridor_status(mode="LIVE", now_utc=t1)
+
+        # Prior cached waypoints (jewar, mathura, agra) must NOT be wiped by partial save
+        assert len(res["assessment"]["forecasts"]) == 4
+        assert any("served from prior cache" in msg for msg in res["source_failures"])
+        cached_after = store.load_evidence_cache("live_forecast_latest")
+        assert cached_after is not None
+        assert len(cached_after["forecasts"]) == 4
+
+    def test_older_incoming_metar_cannot_supersede_newer_cached_observation(
+        self, tmp_path: Path
+    ) -> None:
+        from datetime import timedelta
+
+        t_old = datetime(2026, 12, 19, 5, 30, tzinfo=UTC)
+        t_new = t_old + timedelta(minutes=30)
+        feeds = [
+            self._make_live_feed(t_new, vis_m=50.0),  # newer dense fog
+            self._make_live_feed(t_old, vis_m=4000.0),  # older clear report arriving late
+        ]
+        store = InMemoryLedgerStore(cache_dir=tmp_path)
+        svc = FogGateService(store, live_fetcher=lambda: feeds.pop(0))  # type: ignore[arg-type,return-value]
+
+        r1 = svc.get_corridor_status(mode="LIVE", now_utc=t_new)
+        assert r1["assessment"]["risk"] == "HIGH_RISK"
+
+        # Older incoming METAR must NOT supersede the newer cached 50m fog observation
+        r2 = svc.get_corridor_status(mode="LIVE", now_utc=t_new + timedelta(minutes=5))
+        assert r2["assessment"]["risk"] == "HIGH_RISK"
+        assert r2["assessment"]["minimum_fresh_visibility_m"] == 50.0
+
+    def test_request_review_denies_when_any_required_evidence_expired_or_connectivity_drops(
+        self, tmp_path: Path
+    ) -> None:
+        from datetime import timedelta
+
+        from backend.weather import LiveFeedResult
+
+        t0 = datetime(2026, 12, 19, 6, 0, tzinfo=UTC)
+        t_split_old = t0 - timedelta(minutes=100)  # already stale (> 90m)
+        base = self._make_live_feed(t0, vis_m=3500.0)
+        # VIDP fresh (t0), VIAG stale (t0 - 100m): newest epoch is t0, but VIAG is expired!
+        stale_viag = self._make_live_feed(t_split_old, vis_m=3500.0).observations[1]  # type: ignore[attr-defined]
+        mixed_feed = LiveFeedResult(
+            observations=(base.observations[0], stale_viag),  # type: ignore[attr-defined]
+            forecasts=base.forecasts,  # type: ignore[attr-defined]
+            metar_ok=True,
+            forecast_ok=True,
+            source_failures=(),
+            retrieved_at_utc=t0,
+        )
+        store = InMemoryLedgerStore(cache_dir=tmp_path)
+        svc = FogGateService(store, live_fetcher=lambda: mixed_feed)
+        tid = svc.create_trip(mode="LIVE", idempotency_key="m-c1", now_utc=t0)["trip"]["trip_id"]
+        svc.evaluate_trip(
+            trip_id=tid, expected_version=1, idempotency_key="m-e1", scenario="live", now_utc=t0
+        )
+        # Even though latest_observation_epoch == t0 (0 min old), VIAG is 100 min old -> DENIED
+        with pytest.raises(PolicyDeniedError):
+            svc.apply_decision(
+                trip_id=tid,
+                action="REQUEST_REVIEW",
+                expected_version=2,
+                idempotency_key="m-r1",
+                now_utc=t0 + timedelta(minutes=1),
+            )
+
+        # Sub-case B: fresh lower risk, then connectivity drops at REQUEST_REVIEW time
+        online_flag = [True]
+
+        def _toggle_feed() -> LiveFeedResult:
+            return self._make_live_feed(  # type: ignore[return-value]
+                t0, vis_m=3500.0, metar_ok=online_flag[0], forecast_ok=online_flag[0]
+            )
+
+        store2 = InMemoryLedgerStore(cache_dir=tmp_path / "b")
+        svc2 = FogGateService(store2, live_fetcher=_toggle_feed)
+        tid2 = svc2.create_trip(mode="LIVE", idempotency_key="o-c1", now_utc=t0)["trip"]["trip_id"]
+        ev2 = svc2.evaluate_trip(
+            trip_id=tid2, expected_version=1, idempotency_key="o-e1", scenario="live", now_utc=t0
+        )
+        assert ev2["trip"]["risk"] == "LOWER_ESTIMATED_RISK"
+
+        # Drop connectivity right before REQUEST_REVIEW -> live refresh detects OFFLINE -> DENIED
+        online_flag[0] = False
+        with pytest.raises(PolicyDeniedError):
+            svc2.apply_decision(
+                trip_id=tid2,
+                action="REQUEST_REVIEW",
+                expected_version=2,
+                idempotency_key="o-r1",
+                now_utc=t0 + timedelta(minutes=2),
+            )
+
+    def test_evaluate_retry_hash_does_not_depend_on_mutable_trip_speed_or_profile(
+        self, tmp_path: Path
+    ) -> None:
+        t0 = datetime(2026, 12, 19, 6, 0, tzinfo=UTC)
+        store = InMemoryLedgerStore(cache_dir=tmp_path)
+        svc = FogGateService(store)
+        tid = svc.create_trip(
+            mode="SIMULATION", reference_speed_kmh=75.0, profile_key="damp", idempotency_key="h-c1"
+        )["trip"]["trip_id"]
+        # First eval with implicit speed/profile (None)
+        e1 = svc.evaluate_trip(
+            trip_id=tid,
+            expected_version=1,
+            idempotency_key="eval-stable-key",
+            scenario="simulated_40m",
+            now_utc=t0,
+        )
+        # Second eval mutates trip speed=100, profile=dry
+        svc.evaluate_trip(
+            trip_id=tid,
+            expected_version=2,
+            idempotency_key="eval-change-speed",
+            scenario="simulated_40m",
+            reference_speed_kmh=100.0,
+            profile_key="dry",
+            now_utc=t0,
+        )
+        # Retrying original eval-stable-key with same caller args (None/None) must replay cleanly!
+        replay = svc.evaluate_trip(
+            trip_id=tid,
+            expected_version=1,
+            idempotency_key="eval-stable-key",
+            scenario="simulated_40m",
+            now_utc=t0,
+        )
+        assert replay["receipt"]["replayed"] is True
+        assert replay["receipt"]["resulting_version"] == e1["receipt"]["resulting_version"] == 2

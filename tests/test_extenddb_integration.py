@@ -202,15 +202,34 @@ def test_extenddb_20_thread_race_and_hazard_beats_stale_ack_and_terminal_cancel(
             now_utc=t1,
         )
 
-    # 4. Older weather observation epoch (t_old < t1) rejected by ExtendDB condition
-    time_state[0] = t_old
+    # 4. Older weather observation epoch (t_old < t1) rejected directly by ExtendDB condition
+    from backend.ledger import AuditEvent, new_event_id
+
+    cur_trip = svc.store.get_trip(tid)
+    assert cur_trip is not None
     with pytest.raises(StaleObservationError):
-        svc.evaluate_trip(
+        svc.store.commit_transition(
             trip_id=tid,
             expected_version=4,
-            idempotency_key="r-old-obs",
-            scenario="live",
-            now_utc=t1,
+            new_trip=cur_trip,
+            audit=AuditEvent(
+                event_id=new_event_id(),
+                trip_id=tid,
+                version=5,
+                action="APPLY_EVALUATION",
+                principal='System::"weather-evaluator"',
+                decision_before=cur_trip.decision,
+                decision_after=cur_trip.decision,
+                policy_decision="ALLOW",
+                determining_policies=("policy6",),
+                policy_explanation="stale epoch test",
+                idempotency_key="r-old-obs-direct",
+                payload_hash="hash-old-obs",
+                created_at_utc=t1.isoformat(),
+            ),
+            idempotency_key="r-old-obs-direct",
+            payload_hash="hash-old-obs",
+            observation_epoch=t_old.timestamp(),
         )
 
     # 5. 20-thread synchronized race on v4 -> v5
