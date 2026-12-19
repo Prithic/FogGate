@@ -1,0 +1,71 @@
+{
+  "executed_at_utc": "2026-12-19T17:30:58.558225+00:00",
+  "endpoint": "http://127.0.0.1:18080",
+  "engine_label": "extenddb",
+  "table_name": "foggate_gate_9c65c19726",
+  "trip_id": "trip-81e4a518",
+  "container": {
+    "container_name": "foggate-extenddb",
+    "image_tag": "extenddb/extenddb-dev:1.0.0",
+    "image_id": "sha256:f5f2ef92c8fe89da8ed87e0ae5e8c277d861acda27fd1503e6c3eac3bb308059",
+    "repo_digests": [
+      "extenddb/extenddb-dev@sha256:f5f2ef92c8fe89da8ed87e0ae5e8c277d861acda27fd1503e6c3eac3bb308059"
+    ]
+  },
+  "db_capability_checks": {
+    "create_unique_table": {
+      "passed": true
+    },
+    "atomic_commit_v1_to_v2": {
+      "outcome": "committed",
+      "reasons": [],
+      "state_version": 2,
+      "audit_count": 1,
+      "passed": true
+    },
+    "stale_version_full_rollback": {
+      "outcome": "conditional_conflict",
+      "reasons": [
+        "ConditionalCheckFailed",
+        "None",
+        "None"
+      ],
+      "no_partial_receipt": true,
+      "audit_count_unchanged": true,
+      "passed": true
+    },
+    "barrier_20_thread_same_version_race": {
+      "counts": {
+        "committed": 1,
+        "conditional_conflict": 19,
+        "transaction_contention": 0,
+        "retryable_error": 0,
+        "unexpected_error": 0
+      },
+      "final_version": 3,
+      "audit_count": 2,
+      "race_receipts_written": 1,
+      "passed": true
+    }
+  },
+  "ledger_pattern_checks": {
+    "hazard_update_blocks_stale_human_ack": {
+      "hazard_outcome": "committed",
+      "stale_ack_outcome": "conditional_conflict",
+      "passed": true
+    },
+    "duplicate_receipt_and_forced_rollback": {
+      "duplicate_same_payload_db_outcome": "conditional_conflict",
+      "stored_hash_matches_original": true,
+      "changed_payload_hash_differs": true,
+      "duplicate_changed_payload_db_outcome": "conditional_conflict",
+      "version_unchanged_at_4": true,
+      "passed": true
+    },
+    "older_weather_cannot_overwrite_newer": {
+      "older_rejected": true,
+      "passed": true
+    }
+  },
+  "all_passed": true
+}

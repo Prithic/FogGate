@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import threading
 import uuid
 from dataclasses import asdict, dataclass, field, replace
@@ -32,7 +33,10 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
-LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+LOOPBACK_HOSTS = frozenset(
+    {"127.0.0.1", "localhost", "::1", "extenddb", "dynamodb-local", "host.docker.internal"}
+)
+CREATE_RECEIPT_SCOPE = "__CREATE__"
 
 
 class LedgerError(Exception):
@@ -229,14 +233,14 @@ class InMemoryLedgerStore:
         payload_hash: str,
     ) -> tuple[TripRecord, IdempotencyReceipt]:
         with self._lock:
-            receipt_key = (trip.trip_id, idempotency_key)
+            receipt_key = (CREATE_RECEIPT_SCOPE, idempotency_key)
             existing = self._receipts.get(receipt_key)
             if existing is not None:
                 if existing.payload_hash != payload_hash:
                     raise IdempotencyConflictError(
                         "Idempotency key already used with a different request payload."
                     )
-                return self._trips[trip.trip_id], replace(existing, replayed=True)
+                return self._trips[existing.trip_id], replace(existing, replayed=True)
             if trip.trip_id in self._trips:
                 raise VersionConflictError(f"Trip {trip.trip_id} already exists.")
             receipt = IdempotencyReceipt(
@@ -394,9 +398,10 @@ def _item_to_audit(item: dict[str, Any]) -> AuditEvent:
     return AuditEvent(**raw)
 
 
-def _receipt_to_item(receipt: IdempotencyReceipt) -> dict[str, Any]:
+def _receipt_to_item(receipt: IdempotencyReceipt, *, scope_id: str | None = None) -> dict[str, Any]:
+    pk_scope = scope_id if scope_id is not None else receipt.trip_id
     return {
-        "pk": {"S": f"IDEM#{receipt.trip_id}#{receipt.idempotency_key}"},
+        "pk": {"S": f"IDEM#{pk_scope}#{receipt.idempotency_key}"},
         "sk": {"S": "RECEIPT"},
         "payload_hash": {"S": receipt.payload_hash},
         "payload_json": {"S": json.dumps(asdict(receipt), default=str)},
@@ -427,9 +432,11 @@ class DynamoDBLedgerStore:
         self._client = boto3.client(
             "dynamodb",
             endpoint_url=endpoint_url,
-            region_name="ap-south-1",
-            aws_access_key_id="local",
-            aws_secret_access_key="local",
+            region_name=os.environ.get("FOGGATE_DB_REGION", "us-east-1"),
+            aws_access_key_id=os.environ.get("FOGGATE_DB_ACCESS_KEY", "AKIAIOSFODNN7EXAMPLE"),
+            aws_secret_access_key=os.environ.get(
+                "FOGGATE_DB_SECRET_KEY", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+            ),
             config=Config(
                 connect_timeout=5,
                 read_timeout=10,
@@ -458,6 +465,9 @@ class DynamoDBLedgerStore:
                 ],
                 BillingMode="PAY_PER_REQUEST",
             )
+            self._client.get_waiter("table_exists").wait(
+                TableName=self._table_name, WaiterConfig={"Delay": 1, "MaxAttempts": 15}
+            )
 
     def create_trip(
         self,
@@ -467,15 +477,15 @@ class DynamoDBLedgerStore:
         idempotency_key: str,
         payload_hash: str,
     ) -> tuple[TripRecord, IdempotencyReceipt]:
-        existing = self.get_receipt(trip.trip_id, idempotency_key)
+        existing = self.get_receipt(CREATE_RECEIPT_SCOPE, idempotency_key)
         if existing is not None:
             if existing.payload_hash != payload_hash:
                 raise IdempotencyConflictError(
                     "Idempotency key already used with a different request payload."
                 )
-            cur = self.get_trip(trip.trip_id)
+            cur = self.get_trip(existing.trip_id)
             if cur is None:
-                raise TripNotFoundError(f"Trip {trip.trip_id!r} missing for existing receipt.")
+                raise TripNotFoundError(f"Trip {existing.trip_id!r} missing for existing receipt.")
             return cur, replace(existing, replayed=True)
 
         receipt = IdempotencyReceipt(
@@ -507,7 +517,7 @@ class DynamoDBLedgerStore:
                     {
                         "Put": {
                             "TableName": self._table_name,
-                            "Item": _receipt_to_item(receipt),
+                            "Item": _receipt_to_item(receipt, scope_id=CREATE_RECEIPT_SCOPE),
                             "ConditionExpression": "attribute_not_exists(pk)",
                         }
                     },
@@ -515,6 +525,16 @@ class DynamoDBLedgerStore:
             )
             return trip, receipt
         except ClientError as exc:
+            # Recover matching committed receipt on concurrent identical create retries
+            recovered = self.get_receipt(CREATE_RECEIPT_SCOPE, idempotency_key)
+            if recovered is not None:
+                if recovered.payload_hash != payload_hash:
+                    raise IdempotencyConflictError(
+                        "Idempotency key already used with a different request payload."
+                    ) from exc
+                cur = self.get_trip(recovered.trip_id)
+                if cur is not None:
+                    return cur, replace(recovered, replayed=True)
             self._raise_classified_error(exc, trip.trip_id, 0, idempotency_key, payload_hash)
             raise
 
@@ -622,6 +642,16 @@ class DynamoDBLedgerStore:
             )
             return new_trip, receipt
         except ClientError as exc:
+            # Recover matching committed receipt on concurrent identical retries
+            recovered = self.get_receipt(trip_id, idempotency_key)
+            if recovered is not None:
+                if recovered.payload_hash != payload_hash:
+                    raise IdempotencyConflictError(
+                        "Idempotency key already used with a different request payload."
+                    ) from exc
+                cur = self.get_trip(trip_id)
+                if cur is not None:
+                    return cur, replace(recovered, replayed=True)
             self._raise_classified_error(
                 exc, trip_id, expected_version, idempotency_key, payload_hash
             )

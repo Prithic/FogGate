@@ -20,6 +20,7 @@ import argparse
 import concurrent.futures
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -83,12 +84,16 @@ def _inspect_container_metadata(container_name: str) -> dict[str, Any]:
 
 def _make_client(endpoint_url: str) -> Any:
     _assert_loopback_endpoint(endpoint_url)
+    # ExtendDB 1.0 enforces SigV4 with region=us-east-1 and the AWS documented public example
+    # dev keypair (AKIAIOSFODNN7EXAMPLE / wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY).
     return boto3.client(
         "dynamodb",
         endpoint_url=endpoint_url,
-        region_name="ap-south-1",
-        aws_access_key_id="local",
-        aws_secret_access_key="local",
+        region_name=os.environ.get("FOGGATE_DB_REGION", "us-east-1"),
+        aws_access_key_id=os.environ.get("FOGGATE_DB_ACCESS_KEY", "AKIAIOSFODNN7EXAMPLE"),
+        aws_secret_access_key=os.environ.get(
+            "FOGGATE_DB_SECRET_KEY", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+        ),
         config=Config(
             connect_timeout=5,
             read_timeout=10,
@@ -115,6 +120,9 @@ def _create_unique_table(client: Any, table_name: str) -> None:
             {"AttributeName": "sk", "AttributeType": "S"},
         ],
         BillingMode="PAY_PER_REQUEST",
+    )
+    client.get_waiter("table_exists").wait(
+        TableName=table_name, WaiterConfig={"Delay": 1, "MaxAttempts": 15}
     )
 
 

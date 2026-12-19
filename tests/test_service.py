@@ -130,7 +130,7 @@ class TestVerticalSliceAndSafetyInvariants:
         assert replay["trip"]["version"] == first["trip"]["version"] == 2
         assert svc.get_audit(trip_id)["count"] == 2
 
-        with pytest.raises(ServiceValidationError, match="different request payload"):
+        with pytest.raises(IdempotencyConflictError, match="different request payload"):
             svc.apply_decision(
                 trip_id=trip_id,
                 action="CANCEL",

@@ -39,6 +39,7 @@ from backend.evidence import (
 )
 from backend.ledger import (
     AuditEvent,
+    IdempotencyConflictError,
     LedgerError,
     LedgerStore,
     TripNotFoundError,
@@ -212,18 +213,37 @@ class FogGateService:
             source_failures.extend(live_res.source_failures)
 
             obs = list(live_res.observations)
+            cached_obs_raw = self.store.load_evidence_cache("live_metar_latest")
+            cached_obs = (
+                self._restore_cached_observations(cached_obs_raw["observations"])
+                if cached_obs_raw and cached_obs_raw.get("observations")
+                else []
+            )
             if obs:
+                # Merge any missing cached station so partial failure never hides a cached hazard
+                live_icaos = {o.station_icao for o in obs}
+                merged_obs = list(obs)
+                for co in cached_obs:
+                    if co.station_icao not in live_icaos:
+                        merged_obs.append(co)
+                # Save only non-older observations back to cache
+                cache_by_icao: dict[str, NormalizedObservation] = {
+                    co.station_icao: co for co in cached_obs
+                }
+                for lo in obs:
+                    prev = cache_by_icao.get(lo.station_icao)
+                    if prev is None or lo.observed_at_utc >= prev.observed_at_utc:
+                        cache_by_icao[lo.station_icao] = lo
                 self.store.save_evidence_cache(
                     "live_metar_latest",
                     {
                         "cached_at_utc": now.isoformat(),
-                        "observations": [asdict(o) for o in obs],
+                        "observations": [asdict(o) for o in cache_by_icao.values()],
                     },
                 )
+                obs = merged_obs
             else:
-                cached_obs = self.store.load_evidence_cache("live_metar_latest")
-                if cached_obs and cached_obs.get("observations"):
-                    obs = self._restore_cached_observations(cached_obs["observations"])
+                obs = cached_obs
 
             fcs = list(live_res.forecasts)
             if fcs:
@@ -435,7 +455,7 @@ class FogGateService:
         payload_hash = canonical_payload_hash(
             {
                 "op": "CREATE_TRIP",
-                "trip_id": tid,
+                "requested_trip_id": trip_id,
                 "mode": mode,
                 "departure_label": departure_label,
                 "reference_speed_kmh": float(reference_speed_kmh),
@@ -554,6 +574,21 @@ class FogGateService:
                 "profile": prof.name,
             }
         )
+
+        # Check idempotency receipt BEFORE version-dependent policy evaluation
+        existing = self.store.get_receipt(trip_id, idempotency_key)
+        if existing is not None:
+            if existing.payload_hash != payload_hash:
+                raise IdempotencyConflictError(
+                    "Idempotency key already used with a different request payload."
+                )
+            return {
+                "trip": self._trip_payload(trip, now),
+                "assessment": trip.last_assessment,
+                "source_failures": [],
+                "policy": None,
+                "receipt": asdict(replace(existing, replayed=True)),
+            }
 
         assessment, source_failures, obs_epoch = self._assess_corridor(
             mode=trip.mode,
@@ -679,7 +714,7 @@ class FogGateService:
         existing = self.store.get_receipt(trip_id, idempotency_key)
         if existing is not None:
             if existing.payload_hash != payload_hash:
-                raise ServiceValidationError(
+                raise IdempotencyConflictError(
                     "Idempotency key already used with a different request payload."
                 )
             return {
