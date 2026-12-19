@@ -101,6 +101,7 @@ export interface CorridorStatusResponse {
     waypoints: { id: string; name: string; lat: number; lon: number; km: number }[];
   };
   assessment: Assessment;
+  source_failures?: string[];
   physics: {
     damp: PhysicsComparison | null;
     dry: PhysicsComparison | null;
@@ -120,6 +121,12 @@ export interface TripRecord {
   risk: "HIGH_RISK" | "INSUFFICIENT_EVIDENCE" | "LOWER_ESTIMATED_RISK";
   connectivity: "ONLINE" | "OFFLINE" | "DEGRADED";
   freshness: "FRESH" | "STALE" | "MISSING";
+  effective_connectivity?: "ONLINE" | "OFFLINE" | "DEGRADED";
+  effective_freshness?: "FRESH" | "STALE" | "MISSING";
+  effective_risk?: "HIGH_RISK" | "INSUFFICIENT_EVIDENCE" | "LOWER_ESTIMATED_RISK";
+  evidence_age_minutes?: number | null;
+  evidence_expired?: boolean;
+  review_valid?: boolean;
   last_action: string;
   risk_acknowledged: boolean;
   last_assessment: Assessment | null;
@@ -186,8 +193,9 @@ export function uidKey(prefix: string): string {
 }
 
 export const api = {
-  getCorridorStatus: (mode: Mode, speedKmh = 75) =>
-    req<CorridorStatusResponse>(`/corridor/status?mode=${mode}&speed_kmh=${speedKmh}`),
+  getCorridorStatus: (mode: Mode, speedKmh = 75, signal?: AbortSignal) =>
+    req<CorridorStatusResponse>(`/corridor/status?mode=${mode}&speed_kmh=${speedKmh}`, { signal }),
+  getTrip: (tripId: string) => req<{ trip: TripRecord }>(`/trips/${tripId}`),
   createTrip: (mode: Mode, referenceSpeedKmh = 75) =>
     req<{ trip: TripRecord }>("/trips", {
       method: "POST",
@@ -199,7 +207,7 @@ export const api = {
         profile: "damp",
       }),
     }),
-  evaluateTrip: (tripId: string, expectedVersion: number) =>
+  evaluateTrip: (tripId: string, expectedVersion: number, scenario: "simulated_40m" | "live") =>
     req<{ trip: TripRecord; assessment: Assessment; policy: PolicyOutcome }>(
       `/trips/${tripId}/evaluate`,
       {
@@ -207,7 +215,7 @@ export const api = {
         headers: { "Idempotency-Key": uidKey("eval") },
         body: JSON.stringify({
           expected_version: expectedVersion,
-          scenario: "simulated_40m",
+          scenario,
         }),
       },
     ),

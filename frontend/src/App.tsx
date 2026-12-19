@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   api,
   type Assessment,
@@ -26,6 +26,7 @@ function decisionClasses(decision: string): string {
 export default function App() {
   const [mode, setMode] = useState<Mode>("SIMULATION");
   const [status, setStatus] = useState<CorridorStatusResponse | null>(null);
+  const [loadingStatus, setLoadingStatus] = useState(false);
   const [trip, setTrip] = useState<TripRecord | null>(null);
   const [audit, setAudit] = useState<AuditEvent[]>([]);
   const [lastPolicy, setLastPolicy] = useState<PolicyOutcome | null>(null);
@@ -33,26 +34,65 @@ export default function App() {
   const [raceResult, setRaceResult] = useState<ConcurrencyDemoResult | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const loadStatus = async (targetMode: Mode) => {
+  // Monotonic sequence prevents stale async status responses from overwriting current mode
+  const statusSeqRef = useRef(0);
+
+  const handleModeSwitch = (nextMode: Mode) => {
+    if (nextMode === mode) return;
+    setMode(nextMode);
+    // Isolate incompatible assessments and trip state across modes
+    setStatus(null);
+    setTrip(null);
+    setAudit([]);
+    setLastPolicy(null);
+    setRaceResult(null);
     setLastError(null);
-    const res = await api.getCorridorStatus(targetMode, 75);
-    if (res.ok) {
-      setStatus(res.data);
-    } else {
-      setLastError(`${res.error.error_code}: ${res.error.message}`);
-    }
   };
 
   useEffect(() => {
-    void loadStatus(mode);
+    const seq = ++statusSeqRef.current;
+    const controller = new AbortController();
+    setLoadingStatus(true);
+    setLastError(null);
+
+    void (async () => {
+      try {
+        const res = await api.getCorridorStatus(mode, 75, controller.signal);
+        if (seq !== statusSeqRef.current) return;
+        setLoadingStatus(false);
+        if (res.ok) {
+          setStatus(res.data);
+        } else {
+          setLastError(`${res.error.error_code}: ${res.error.message}`);
+        }
+      } catch (err) {
+        if (seq !== statusSeqRef.current) return;
+        setLoadingStatus(false);
+        if (!(err instanceof DOMException && err.name === "AbortError")) {
+          setLastError(`NETWORK_ERROR: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+    })();
+
+    return () => controller.abort();
   }, [mode]);
 
-  const refreshAudit = async (tripId: string) => {
-    const aud = await api.getAudit(tripId);
-    if (aud.ok) setAudit(aud.data.events);
+  const reloadAuthoritativeTrip = async (tripId: string) => {
+    const [tripRes, auditRes] = await Promise.all([api.getTrip(tripId), api.getAudit(tripId)]);
+    if (tripRes.ok) setTrip(tripRes.data.trip);
+    if (auditRes.ok) setAudit(auditRes.data.events);
+  };
+
+  const handleResetTrip = () => {
+    setTrip(null);
+    setAudit([]);
+    setLastPolicy(null);
+    setRaceResult(null);
+    setLastError(null);
   };
 
   const handleCreateTrip = async () => {
+    if (mode === "REPLAY") return;
     setBusy(true);
     setLastError(null);
     setLastPolicy(null);
@@ -61,27 +101,31 @@ export default function App() {
     setBusy(false);
     if (res.ok) {
       setTrip(res.data.trip);
-      await refreshAudit(res.data.trip.trip_id);
+      await reloadAuthoritativeTrip(res.data.trip.trip_id);
     } else {
       setLastError(`${res.error.error_code}: ${res.error.message}`);
     }
   };
 
   const handleEvaluate = async () => {
-    if (!trip) return;
+    if (!trip || trip.mode === "REPLAY") return;
     setBusy(true);
     setLastError(null);
-    const res = await api.evaluateTrip(trip.trip_id, trip.version);
+    const scenario = trip.mode === "LIVE" ? "live" : "simulated_40m";
+    const res = await api.evaluateTrip(trip.trip_id, trip.version, scenario);
     setBusy(false);
     if (res.ok) {
       setTrip(res.data.trip);
       setLastPolicy(res.data.policy);
-      await refreshAudit(res.data.trip.trip_id);
+      await reloadAuthoritativeTrip(res.data.trip.trip_id);
     } else {
       if (res.error.details && "determining_policies" in res.error.details) {
         setLastPolicy(res.error.details as unknown as PolicyOutcome);
       }
       setLastError(`${res.error.error_code}: ${res.error.message}`);
+      if (res.status === 409) {
+        await reloadAuthoritativeTrip(trip.trip_id);
+      }
     }
   };
 
@@ -96,12 +140,15 @@ export default function App() {
     if (res.ok) {
       setTrip(res.data.trip);
       if (res.data.policy) setLastPolicy(res.data.policy);
-      await refreshAudit(res.data.trip.trip_id);
+      await reloadAuthoritativeTrip(res.data.trip.trip_id);
     } else {
       if (res.error.details && "determining_policies" in res.error.details) {
         setLastPolicy(res.error.details as unknown as PolicyOutcome);
       }
       setLastError(`${res.error.error_code}: ${res.error.message}`);
+      if (res.status === 409) {
+        await reloadAuthoritativeTrip(trip.trip_id);
+      }
     }
   };
 
@@ -113,26 +160,31 @@ export default function App() {
     setBusy(false);
     if (res.ok) {
       setRaceResult(res.data);
-      const latest = await api.getAudit(trip.trip_id);
-      if (latest.ok) {
-        setAudit(latest.data.events);
-        setTrip((prev) =>
-          prev && res.data.final_version !== null
-            ? { ...prev, version: res.data.final_version }
-            : prev,
-        );
-      }
+      // Always reload complete authoritative trip + audit state after concurrency test
+      await reloadAuthoritativeTrip(trip.trip_id);
     } else {
       setLastError(`${res.error.error_code}: ${res.error.message}`);
+      if (res.status === 409) {
+        await reloadAuthoritativeTrip(trip.trip_id);
+      }
     }
   };
 
-  const activeAssessment: Assessment | null = trip?.last_assessment ?? status?.assessment ?? null;
+  // Only show trip assessment if trip belongs to current mode
+  const compatibleTrip = trip && trip.mode === mode ? trip : null;
+  const activeAssessment: Assessment | null =
+    compatibleTrip?.last_assessment ?? status?.assessment ?? null;
+
+  // Never replace missing weather or physics numbers with invented constants
   const visM = activeAssessment?.minimum_fresh_visibility_m ?? null;
-  const dampStopM = activeAssessment?.display.modeled_stopping_distance_m ?? 115.29;
-  const dryStopM = status?.physics.dry?.display.stopping_distance_m ?? 62.85;
+  const dampStopM = activeAssessment?.display.modeled_stopping_distance_m ?? null;
+  const dryStopM = status?.physics.dry?.display.stopping_distance_m ?? null;
   const marginM = activeAssessment?.display.visibility_margin_m ?? null;
-  const maxBarM = Math.max(visM ?? 0, dampStopM, dryStopM, 140);
+  const maxBarM = Math.max(visM ?? 0, dampStopM ?? 0, dryStopM ?? 0, 140);
+
+  const storageLabel = status
+    ? `${status.storage_is_persistent ? "PERSISTENT" : "IN-MEMORY"} · ${status.storage_backend}`
+    : "CONNECTING…";
 
   return (
     <div className="min-h-screen bg-graphite-950 text-slate-100">
@@ -157,7 +209,7 @@ export default function App() {
             {(["SIMULATION", "LIVE", "REPLAY"] as Mode[]).map((m) => (
               <button
                 key={m}
-                onClick={() => setMode(m)}
+                onClick={() => handleModeSwitch(m)}
                 className={`rounded border px-3 py-1.5 font-mono text-xs font-medium transition ${
                   mode === m
                     ? m === "SIMULATION"
@@ -166,19 +218,25 @@ export default function App() {
                     : "border-graphite-700 bg-graphite-800 text-slate-400 hover:text-slate-200"
                 }`}
               >
-                {m}
+                {m === "REPLAY" ? "REPLAY (UNAVAILABLE)" : m}
               </button>
             ))}
-            {status && (
+            <span
+              className={`rounded border px-2.5 py-1.5 font-mono text-xs ${
+                status?.storage_is_persistent
+                  ? "border-emerald-700/70 bg-emerald-950/50 text-emerald-300"
+                  : "border-amber-700/70 bg-amber-950/50 text-amber-300"
+              }`}
+            >
+              {storageLabel}
+            </span>
+            {activeAssessment && (
               <>
-                <span className="rounded border border-graphite-700 bg-graphite-800 px-2.5 py-1.5 font-mono text-xs text-amber-300">
-                  {status.storage_is_persistent ? "PERSISTENT DB" : "IN-MEMORY DOUBLE"}
+                <span className="rounded border border-graphite-700 bg-graphite-800 px-2.5 py-1.5 font-mono text-xs text-slate-300">
+                  CONN: {activeAssessment.connectivity}
                 </span>
                 <span className="rounded border border-graphite-700 bg-graphite-800 px-2.5 py-1.5 font-mono text-xs text-slate-300">
-                  {activeAssessment?.connectivity ?? status.assessment.connectivity}
-                </span>
-                <span className="rounded border border-graphite-700 bg-graphite-800 px-2.5 py-1.5 font-mono text-xs text-slate-300">
-                  {activeAssessment?.freshness ?? status.assessment.freshness}
+                  EVIDENCE: {compatibleTrip?.effective_freshness ?? activeAssessment.freshness}
                 </span>
               </>
             )}
@@ -191,6 +249,20 @@ export default function App() {
           <div className="rounded-lg border border-amber-700/60 bg-amber-950/30 px-4 py-2.5 text-xs text-amber-200">
             <strong>SIMULATED_TEST mode:</strong> Displaying explicitly labeled illustrative 40 m
             dense-fog scenario. Never mixed with LIVE_OBSERVATION or HISTORICAL_REPLAY data.
+          </div>
+        )}
+
+        {mode === "REPLAY" && (
+          <div className="rounded-lg border border-slate-700 bg-graphite-900 px-4 py-2.5 text-xs text-slate-300">
+            <strong>HISTORICAL_REPLAY unavailable:</strong> Archived corridor replay fixtures are
+            not loaded in this release. FogGate fails closed to INSUFFICIENT_EVIDENCE and never
+            silently falls back to simulated data.
+          </div>
+        )}
+
+        {status?.source_failures && status.source_failures.length > 0 && (
+          <div className="rounded-lg border border-amber-700/60 bg-amber-950/30 px-4 py-2.5 text-xs text-amber-200">
+            <strong>Source warnings:</strong> {status.source_failures.join(" · ")}
           </div>
         )}
 
@@ -207,14 +279,18 @@ export default function App() {
               <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-300">
                 Corridor Schematic (No External Tiles)
               </h2>
-              {activeAssessment && (
-                <span
-                  className={`rounded border px-2.5 py-1 font-mono text-xs font-semibold ${riskClasses(
-                    activeAssessment.risk,
-                  )}`}
-                >
-                  {activeAssessment.risk}
-                </span>
+              {loadingStatus ? (
+                <span className="font-mono text-xs text-slate-400">LOADING…</span>
+              ) : (
+                activeAssessment && (
+                  <span
+                    className={`rounded border px-2.5 py-1 font-mono text-xs font-semibold ${riskClasses(
+                      activeAssessment.risk,
+                    )}`}
+                  >
+                    {activeAssessment.risk}
+                  </span>
+                )
               )}
             </div>
 
@@ -224,7 +300,6 @@ export default function App() {
               role="img"
               aria-label="Yamuna Expressway corridor from Noida Zero Point to Agra Kuberpur"
             >
-              {/* Corridor spine */}
               <line x1="60" y1="88" x2="580" y2="88" stroke="#334155" strokeWidth="6" />
               <line
                 x1="60"
@@ -236,7 +311,6 @@ export default function App() {
                 strokeDasharray="10 6"
               />
 
-              {/* Waypoints */}
               {[
                 { label: "Noida Zero Pt", km: "0 km", x: 60 },
                 { label: "Jewar", km: "48 km", x: 211 },
@@ -271,7 +345,6 @@ export default function App() {
                 </g>
               ))}
 
-              {/* Airport METAR proxy markers */}
               <g>
                 <rect
                   x="22"
@@ -282,7 +355,12 @@ export default function App() {
                   fill="#171e27"
                   stroke="#324052"
                 />
-                <text x="85" y="39" textAnchor="middle" className="fill-slate-300 font-mono text-[10px]">
+                <text
+                  x="85"
+                  y="39"
+                  textAnchor="middle"
+                  className="fill-slate-300 font-mono text-[10px]"
+                >
                   VIDP · ~28.5 km
                 </text>
                 <line x1="60" y1="50" x2="60" y2="80" stroke="#475569" strokeDasharray="3 3" />
@@ -318,6 +396,7 @@ export default function App() {
             <h2 className="mb-4 text-sm font-semibold uppercase tracking-wider text-slate-300">
               Stopping Distance vs. Visibility (75 km/h)
             </h2>
+
             <div className="space-y-4">
               <div>
                 <div className="mb-1 flex justify-between text-xs">
@@ -329,7 +408,9 @@ export default function App() {
                 <div className="h-3 overflow-hidden rounded bg-graphite-800">
                   <div
                     className="h-full bg-amber-500"
-                    style={{ width: `${visM !== null ? Math.min((visM / maxBarM) * 100, 100) : 0}%` }}
+                    style={{
+                      width: `${visM !== null ? Math.min((visM / maxBarM) * 100, 100) : 0}%`,
+                    }}
                   />
                 </div>
               </div>
@@ -337,12 +418,16 @@ export default function App() {
               <div>
                 <div className="mb-1 flex justify-between text-xs">
                   <span className="text-slate-400">Damp Model Stopping (t=2.5s, μ=0.35)</span>
-                  <span className="font-mono font-semibold text-red-300">{dampStopM.toFixed(2)} m</span>
+                  <span className="font-mono font-semibold text-red-300">
+                    {dampStopM !== null ? `${dampStopM.toFixed(2)} m` : "N/A"}
+                  </span>
                 </div>
                 <div className="h-3 overflow-hidden rounded bg-graphite-800">
                   <div
                     className="h-full bg-red-600"
-                    style={{ width: `${Math.min((dampStopM / maxBarM) * 100, 100)}%` }}
+                    style={{
+                      width: `${dampStopM !== null ? Math.min((dampStopM / maxBarM) * 100, 100) : 0}%`,
+                    }}
                   />
                 </div>
               </div>
@@ -350,12 +435,16 @@ export default function App() {
               <div>
                 <div className="mb-1 flex justify-between text-xs">
                   <span className="text-slate-400">Dry Reference (t=1.5s, μ=0.70)</span>
-                  <span className="font-mono text-slate-300">{dryStopM.toFixed(2)} m</span>
+                  <span className="font-mono text-slate-300">
+                    {dryStopM !== null ? `${dryStopM.toFixed(2)} m` : "N/A"}
+                  </span>
                 </div>
                 <div className="h-3 overflow-hidden rounded bg-graphite-800">
                   <div
                     className="h-full bg-slate-500"
-                    style={{ width: `${Math.min((dryStopM / maxBarM) * 100, 100)}%` }}
+                    style={{
+                      width: `${dryStopM !== null ? Math.min((dryStopM / maxBarM) * 100, 100) : 0}%`,
+                    }}
                   />
                 </div>
               </div>
@@ -377,43 +466,63 @@ export default function App() {
         {/* Trip Controls + Cedar Policy Inspector */}
         <section className="grid gap-6 lg:grid-cols-12">
           <div className="rounded-xl border border-graphite-700 bg-graphite-900 p-5 lg:col-span-6">
-            <div className="mb-4 flex items-center justify-between">
+            <div className="mb-4 flex items-center justify-between gap-2">
               <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-300">
                 Trip Lifecycle & Dispatcher Controls
               </h2>
-              {trip && (
-                <span className="rounded border border-graphite-600 bg-graphite-800 px-2 py-0.5 font-mono text-xs text-slate-300">
-                  {trip.trip_id} · v{trip.version}
-                </span>
+              {compatibleTrip && (
+                <div className="flex items-center gap-2">
+                  <span className="rounded border border-graphite-600 bg-graphite-800 px-2 py-0.5 font-mono text-xs text-slate-300">
+                    {compatibleTrip.trip_id} · v{compatibleTrip.version}
+                  </span>
+                  <button
+                    onClick={handleResetTrip}
+                    disabled={busy}
+                    className="rounded border border-graphite-600 bg-graphite-800 px-2 py-0.5 font-mono text-xs text-slate-300 hover:bg-graphite-700"
+                  >
+                    New Trip
+                  </button>
+                </div>
               )}
             </div>
 
-            {!trip ? (
+            {!compatibleTrip ? (
               <button
                 onClick={() => void handleCreateTrip()}
-                disabled={busy}
-                className="w-full rounded-lg border border-amber-600/70 bg-amber-950/60 px-4 py-2.5 text-sm font-medium text-amber-100 transition hover:bg-amber-900/60 disabled:opacity-50"
+                disabled={busy || mode === "REPLAY"}
+                className="w-full rounded-lg border border-amber-600/70 bg-amber-950/60 px-4 py-2.5 text-sm font-medium text-amber-100 transition hover:bg-amber-900/60 disabled:opacity-40"
               >
-                Create {mode} Trip (Noida → Agra, 75 km/h)
+                {mode === "REPLAY"
+                  ? "Historical Replay Unavailable"
+                  : `Create ${mode} Trip (Noida → Agra, 75 km/h)`}
               </button>
             ) : (
               <div className="space-y-4">
                 <div className="flex flex-wrap items-center gap-2">
                   <span
                     className={`rounded border px-2.5 py-1 font-mono text-xs font-semibold ${decisionClasses(
-                      trip.decision,
+                      compatibleTrip.decision,
                     )}`}
                   >
-                    DECISION: {trip.decision}
+                    DECISION: {compatibleTrip.decision}
                   </span>
                   <span
                     className={`rounded border px-2.5 py-1 font-mono text-xs font-semibold ${riskClasses(
-                      trip.risk,
+                      compatibleTrip.effective_risk ?? compatibleTrip.risk,
                     )}`}
                   >
-                    RISK: {trip.risk}
+                    RISK: {compatibleTrip.effective_risk ?? compatibleTrip.risk}
                   </span>
-                  {trip.risk_acknowledged && (
+                  <span className="rounded border border-graphite-600 bg-graphite-800 px-2 py-1 font-mono text-[11px] text-slate-300">
+                    EXPIRED: {compatibleTrip.evidence_expired ? "YES" : "NO"}
+                    {compatibleTrip.evidence_age_minutes != null
+                      ? ` (${compatibleTrip.evidence_age_minutes.toFixed(1)}m)`
+                      : ""}
+                  </span>
+                  <span className="rounded border border-graphite-600 bg-graphite-800 px-2 py-1 font-mono text-[11px] text-slate-300">
+                    REVIEW VALID: {compatibleTrip.review_valid ? "YES" : "NO"}
+                  </span>
+                  {compatibleTrip.risk_acknowledged && (
                     <span className="rounded border border-slate-600 bg-slate-800 px-2 py-1 font-mono text-xs text-slate-300">
                       ACK RECORDED (HAZARD REMAINS)
                     </span>
@@ -423,10 +532,10 @@ export default function App() {
                 <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                   <button
                     onClick={() => void handleEvaluate()}
-                    disabled={busy || trip.mode !== "SIMULATION"}
+                    disabled={busy || compatibleTrip.decision === "CANCELLED"}
                     className="rounded border border-amber-600/60 bg-amber-950/50 px-3 py-2 text-xs font-medium text-amber-200 hover:bg-amber-900/50 disabled:opacity-40"
                   >
-                    Evaluate 40m Fog
+                    {compatibleTrip.mode === "LIVE" ? "Evaluate Live Feeds" : "Evaluate 40m Fog"}
                   </button>
                   <button
                     onClick={() => void handleDecision("HOLD")}
@@ -516,11 +625,11 @@ export default function App() {
           </div>
         </section>
 
-        {/* Provenance Inspector + Audit Timeline */}
+        {/* Provenance Inspector (METAR + Open-Meteo) + Audit Timeline */}
         <section className="grid gap-6 lg:grid-cols-12">
           <div className="rounded-xl border border-graphite-700 bg-graphite-900 p-5 lg:col-span-6">
             <h2 className="mb-3 text-sm font-semibold uppercase tracking-wider text-slate-300">
-              Weather Provenance Inspector
+              Weather Provenance Inspector (METAR + Open-Meteo)
             </h2>
             <div className="space-y-2 text-xs">
               {(activeAssessment?.observations ?? []).map((o) => (
@@ -529,7 +638,9 @@ export default function App() {
                   className="rounded border border-graphite-700 bg-graphite-950 p-3"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-mono font-semibold text-slate-200">{o.station_icao}</span>
+                    <span className="font-mono font-semibold text-slate-200">
+                      METAR · {o.station_icao}
+                    </span>
                     <span className="rounded bg-graphite-800 px-1.5 py-0.5 font-mono text-[10px] text-amber-300">
                       {o.provenance}
                     </span>
@@ -544,9 +655,32 @@ export default function App() {
                   )}
                 </div>
               ))}
-              {activeAssessment && activeAssessment.observations.length === 0 && (
-                <p className="text-slate-500">No observations available for this mode.</p>
-              )}
+
+              {(activeAssessment?.forecasts ?? []).map((f) => (
+                <div
+                  key={`${f.waypoint_id}-${f.valid_at_utc}`}
+                  className="rounded border border-graphite-700 bg-graphite-950 p-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-mono font-semibold text-slate-200">
+                      OPEN-METEO · {f.waypoint_name}
+                    </span>
+                    <span className="rounded bg-graphite-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+                      {f.provenance}
+                    </span>
+                  </div>
+                  <div className="mt-1 font-mono text-slate-400">
+                    vis={f.visibility_m !== null ? `${f.visibility_m.toFixed(0)} ${f.visibility_unit}` : "MISSING"}{" "}
+                    · units_ok={f.units_validated ? "yes" : "no"} · freshness={f.freshness}
+                  </div>
+                </div>
+              ))}
+
+              {activeAssessment &&
+                activeAssessment.observations.length === 0 &&
+                activeAssessment.forecasts.length === 0 && (
+                  <p className="text-slate-500">No observations or forecasts available for this mode.</p>
+                )}
             </div>
           </div>
 
