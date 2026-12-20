@@ -1,44 +1,64 @@
-# FogGate — 2m50s Competition Demo Script
+# FogGate — Final 2m50s Competition Demo Script & Click Sequence
 
-**Target Duration:** 2 minutes 50 seconds (strictly under 3:00).
-**Setup before recording:**
-- Start AWS ExtendDB 1.0: `docker compose up -d extenddb`
-- Start backend connected to ExtendDB 1.0 (`FOGGATE_DB_ENDPOINT=http://127.0.0.1:18080`, `FOGGATE_DB_LABEL=extenddb_1_0`, `FOGGATE_ENABLE_DEV_ROUTES=1`)
-- Start frontend: `cd frontend && npm run dev -- --host 127.0.0.1 --port 5173`
-- Open `http://127.0.0.1:5173/` at 1280×800.
+**Target Duration:** 2 minutes 45 seconds – 2 minutes 50 seconds (strictly under 3:00).
+**Recording Resolution:** `1440×900` or `1280×800` browser window at 100% zoom.
+
+## Pre-Recording Launch Checklist
+1. Start Docker Desktop and run: `docker compose up -d extenddb`
+2. Terminal 1 (Backend wired to AWS ExtendDB 1.0):
+   ```powershell
+   $env:FOGGATE_DB_ENDPOINT="http://127.0.0.1:18080"
+   $env:FOGGATE_DB_TABLE="foggate_ledger"
+   $env:FOGGATE_DB_LABEL="extenddb_1_0"
+   $env:FOGGATE_ENABLE_DEV_ROUTES="1"
+   $env:PYTHONPATH="."
+   .\.venv\Scripts\python.exe backend\dev_server.py
+   ```
+3. Terminal 2 (Frontend):
+   ```powershell
+   cd frontend
+   npm run dev -- --host 127.0.0.1 --port 5173
+   ```
+4. Open `http://127.0.0.1:5173/` in Chrome/Edge (starts on **Journey** in **Simulation** mode).
 
 ---
 
-## 0:00–0:20 — The Human Problem & Stopping-Distance Deficit
-- **Screen:** `SIMULATION` mode open (clearly labeled `SIMULATED_TEST mode`).
-- **Say:**
-  "On North India's Yamuna Expressway in winter fog, a posted speed limit tells you nothing about whether you can actually stop in time. At 75 km/h on a damp road, simplified stopping distance is 115.29 metres — so in 40-metre dense fog, you have a 75-metre visibility deficit. FogGate is an experimental, local-first decision-support prototype built around one invariant: **when visibility drops, uncertainty must never become permission.**"
+## 0:00–0:25 — Hook & The Winter Fog Stopping-Distance Deficit
+- **On screen:** **Journey** tab, **Simulation** mode (atmospheric 40 m fog hero + `0–140 m` ruler visible above the fold).
+- **Click:** None yet — let the first screen breathe for 3 seconds.
+- **Narration:**
+  > "When visibility drops, uncertainty must never become permission. Every winter on North India's Yamuna Expressway, dense fog drops visibility to 40 metres while speed limits stay 75 to 100 kilometres per hour. At 75 km/h on a damp road, modeled stopping distance is 115.3 metres — 52.1 metres of reaction plus 63.2 metres of braking — leaving a 75.3-metre visibility deficit. FogGate is a local-first, fail-closed departure decision-support prototype built with AWS ExtendDB 1.0 and AWS Cedar."
 
-## 0:20–0:50 — Real Weather Evidence, Provenance & Limitations
-- **Action:** Click `LIVE` mode in the top bar.
-- **Screen:** Point to `METAR · VIDP`, `METAR · VIAG`, and the 4 `OPEN-METEO` waypoints (`Noida Zero Point`, `Jewar`, `Mathura`, `Agra Kuberpur`), plus station distances and reading ages.
-- **Say:**
-  "In Live mode, FogGate fetches real Aviation Weather Center METAR observations for Delhi and Agra alongside Open-Meteo estimates for all four corridor waypoints. Notice every record carries explicit provenance, reading age, and Haversine distance to the nearest waypoint — because airport METAR is never highway ground truth, and source divergence is surfaced instead of hidden."
+## 0:25–0:55 — Live Weather Evidence & Empirical NWP Benchmark
+- **Click 1:** Click **Live** in the top-right mode toggle (notice the simulated fog image disappears immediately and switches to a neutral dark canvas).
+- **Click 2:** Click **Evidence** in the top nav. Scroll briefly past the offline NW→SE Yamuna Expressway schematic, real METAR (`VIDP`, `VIAG`) & 4-waypoint Open-Meteo records, down to the **141-Sample Benchmark**.
+- **Narration:**
+  > "In Live mode, the simulated fog backdrop disappears so we never confuse simulated scenes with live weather. Under Evidence, FogGate combines real Aviation Weather Center METAR observations for Delhi and Agra with four Open-Meteo corridor waypoints — always labeling airport METAR as a proxy, never highway ground truth. And our 48-hour benchmark across 141 real matched observations explains why: the NWP forecast model overestimated visibility by over 4 kilometres on average and missed all 5 sub-500-metre fog events."
 
-## 0:50–1:25 — Explainable Risk & Cedar Policy Denial
-- **Action:** Switch back to `SIMULATION`. Click **Create SIMULATION Trip**, then **Evaluate 40m Fog**, then click **REQUEST_REVIEW**.
-- **Screen:** Highlight `RISK: HIGH_RISK`, `403 POLICY_DENIED` banner, and the **Cedar Policy Decision Inspector** (`DENY`, `cedarpy==4.12.2`, `determining_policies: policy2`).
-- **Say:**
-  "Every state transition goes through external Cedar policies evaluated against authoritative backend state — never trusting frontend flags. When we request a review during dense fog, Cedar explicitly denies it under `policy2` and logs the explanation. FogGate never certifies a road as safe."
+## 0:55–1:30 — Authoritative AWS Cedar Policy Denial
+- **Click 1:** Click **Simulation** in the top-right mode toggle, then click **Journey** in the top nav.
+- **Click 2:** Click **Start Trip Assessment** (creates `v1`, `PLANNED`).
+- **Click 3:** Click **Evaluate 40 m Fog** (advances to `v2`, `HIGH_RISK`).
+- **Click 4:** Click **Request Review** → plain-language alert appears: `"Action blocked by Cedar safety policy."`
+- **Click 5:** Click **Engineering** in the top nav → point to **Cedar Policy Evaluation: `DENY · cedarpy==4.12.2` · `policy2`**.
+- **Narration:**
+  > "Now let's test the safety guardrails. I start a trip assessment and evaluate the 40-metre dense-fog scenario. When a dispatcher tries to request a review during high risk, FogGate blocks it in plain English. Under Engineering, you can see AWS Cedar evaluated our external `departure.cedar` policy against authoritative backend state and denied it under `policy2`. FogGate never authorizes travel."
 
-## 1:25–2:05 — Real ExtendDB 1.0 20-Thread Race & Durable Idempotency
-- **Action:** Click **20-Thread Race**, then click **ACKNOWLEDGE_RISK**, then click **Replay Last Request (Same Key)**.
-- **Screen:** Highlight `PERSISTENT · extenddb_1_0`, Concurrency Race panel (`committed: 1`, `conditional_conflict: 19`, `"Verified against persistent database."`), `replayed=true`, and the Transactional Audit Timeline.
-- **Say:**
-  "Behind the API is real AWS ExtendDB 1.0 running locally on SQLite. Firing 20 synchronized competing requests commits exactly one transition and rejects 19 conditional conflicts — zero unexpected errors, zero partial writes. Replaying the last request with the same idempotency key returns `replayed=true` without duplicating any audit event. And our integration suite proves a newer hazard evaluation invalidates outdated reviews and blocks stale human acknowledgments."
+## 1:30–2:10 — Real AWS ExtendDB 1.0 20-Thread Race & Durable Idempotency
+- **On screen:** **Engineering** tab (`extenddb_1_0 (persistent SQLite)`).
+- **Click 1:** Click **Run 20-Thread Race** → 20-slot visual matrix fills with **1 green committed slot + 19 amber conditional-conflict slots**, `v2 → v3`, `0 unexpected errors`, Audit History updates to `3`.
+- **Click 2:** Click **Replay Last Request** → receipt updates to **`replayed=true`** in green while Audit History stays at `3`.
+- **Narration:**
+  > "Every state change commits Trip State, Audit Event, and an Idempotency Receipt atomically in local AWS ExtendDB 1.0. Clicking Run 20-Thread Race fires 20 barrier-synchronized writers at the same version: exactly 1 commits, 19 fail with conditional conflicts, zero unexpected errors, and zero partial writes. Replaying the last request with the same idempotency key returns `replayed=true` with no duplicate audit entry. And our ExtendDB integration suite proves a newer hazard evaluation invalidates an earlier review and rejects stale human actions."
 
-## 2:05–2:35 — Offline Resilience & Restart Recovery
-- **Action:** Copy the current `trip_id`, run `docker compose restart extenddb` in terminal, click **New Trip**, paste the `trip_id` into **Reopen**, and click **Reopen**.
-- **Screen:** Show the exact persisted trip version (`v4`), decision (`HELD`), and full 4-entry audit history restored after container restart.
-- **Say:**
-  "When connectivity drops, FogGate separates `OFFLINE` from `STALE`, keeps original observation timestamps, and fails closed. And after restarting the ExtendDB container, reopening our trip by ID restores the full versioned state and immutable audit trail."
+## 2:10–2:35 — Persisted Trip Recovery Across Database Restart
+- **Click 1:** Copy the active `trip-xxxxxxxx` ID from the Engineering header.
+- **Terminal (brief split or quick command):** `docker compose restart extenddb`
+- **Click 2:** In **Engineering**, paste the `trip_id` into **Reopen persisted trip ID** and click **Reopen** → exact version (`v3`), `HELD` state, and full 3-entry append-only Audit History reappear from SQLite.
+- **Narration:**
+  > "Even if we restart the AWS ExtendDB container, reopening our trip by ID restores the exact versioned decision state and immutable audit trail from local SQLite persistence."
 
-## 2:35–2:50 — Benchmark, Architecture & Close
-- **Screen:** Briefly show `README.md` verified evidence table and `evidence/benchmarks/metar_vs_open_meteo.json`.
-- **Say:**
-  "Everything runs locally at ₹0 cloud spend: Python 3.12, Cedar, AWS ExtendDB 1.0, React, 140+ automated tests, and honest matched METAR-vs-model benchmarks. FogGate — when visibility drops, uncertainty must never become permission."
+## 2:35–2:50 — Close
+- **On screen:** Switch back to **Journey** (`Simulation` mode hero).
+- **Narration:**
+  > "Pure software, zero cloud spend, 142 passing tests including real ExtendDB 1.0 integration tests, AWS Cedar guardrails, and honest empirical benchmarks. FogGate — when visibility drops, uncertainty must never become permission."

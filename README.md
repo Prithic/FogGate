@@ -6,9 +6,13 @@ Physics-informed fog-risk assessment and fail-closed departure decision-support 
 
 > **Safety notice:** FogGate is an **experimental decision-support prototype**, never a certified traffic-safety system, navigation service, or authorization to travel. Airport METAR observations (`VIDP`, `VIAG`) are proxies, not expressway ground truth; Open-Meteo outputs are gridded NWP estimates. No output should be interpreted as a guaranteed safe speed or safe departure window.
 
-![FogGate Corridor Intelligence Workspace running against AWS ExtendDB 1.0](docs/assets/crisis-workspace.png)
+![FogGate Journey Workspace running against AWS ExtendDB 1.0](docs/assets/crisis-workspace.png)
 
-*Live browser capture (`1280×800`) of FogGate Corridor Intelligence running against local AWS ExtendDB 1.0 (`PERSISTENT · extenddb_1_0`) showing the 40 m simulated dense-fog deficit (`115.3 m` damp stopping distance vs. `40 m` visibility = `-75.3 m`), NW→SE interactive corridor schematic, and Reaction + Braking distance breakdown. Demo video: `[Pending final YouTube URL]`.*
+*Live browser capture (`1440×900`) of FogGate's Journey workspace showing the illustrative 40 m simulated dense-fog scenario (`115.3 m` damp stopping distance vs. `40 m` visibility = `−75.3 m` deficit) and adaptive shared-scale stopping-distance ruler. Demo video: `[Pending final YouTube URL]`.*
+
+| Evidence & Benchmark (`1280×800`) | Engineering & 20-Thread ExtendDB Race (`1280×800`) |
+| --- | --- |
+| ![Evidence Corridor Workspace](docs/assets/evidence-corridor.png) | ![Engineering 20-Thread ExtendDB Race](docs/assets/engineering-race.png) |
 
 ## Verified Capabilities & Measured Evidence
 
@@ -91,4 +95,5 @@ Open `http://127.0.0.1:5173/`.
 ## AI-Assisted Development Disclosure
 - **OpenAI ChatGPT:** Architecture design review, independent security/correctness audits across Phase 0–3, and documentation review.
 - **Google Gemini:** Independent concept and architecture review.
-- **Google Antigravity (Gemini):** Implementation assistance across backend modules, Cedar policies, ExtendDB/concurrency verification scripts, React frontend hardening, and automated tests. All test outputs, database transactions, and browser verifications were executed directly against local runtimes.
+- **Google Antigravity (Gemini):** Implementation assistance across backend modules, Cedar policies, ExtendDB/concurrency verification scripts, React frontend, and automated tests. All test outputs, database transactions, and browser verifications were executed directly against local runtimes.
+- **AI-Generated Illustrative Asset:** `frontend/src/assets/expressway-fog-illustrative.jpg` was generated via Google Antigravity's image generator (Nano Banana) solely as an explicitly labeled illustrative backdrop for `SIMULATION` mode (`"Illustrative 40 m fog scene · Not live camera or calibrated visibility"`). It is never displayed in `LIVE` mode and never implies measured roadside conditions.
