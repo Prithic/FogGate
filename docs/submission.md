@@ -1,28 +1,34 @@
 # FogGate — Winter Hacks 2026 Submission Write-Up
 
-**Project:** FogGate — *Corridor Intelligence*
+**Project Name:** FogGate
 **Tagline:** *When visibility drops, uncertainty must never become permission.*
-**Author:** Prithic P (Solo · Pure Software · ₹0 Cloud Spend)
+**Author:** Prithic P (Solo · Pure Software · ₹0 Spend)
 **Event:** AWS × WeMakeDevs Winter Hacks 2026 (Bharat Builds Tour, Dec 17–20, 2026)
 
-## 1. The Winter Problem
-Every winter across North India's Yamuna Expressway (Noida – Jewar – Mathura – Agra), dense radiation fog drops visibility below 50 metres while posted highway speed limits remain 75–100 km/h. At 75 km/h on a damp road (t = 2.5 s, μ = 0.35), simplified stopping distance is **115.29 m** — creating a **75.29 m visibility deficit** in 40 m fog. Worse, our real 48-hour benchmark across **141 matched VIDP & VIAG observations** shows Open-Meteo's gridded NWP visibility model overestimated visibility by **+4,099.15 m** on average and missed **5/5 sub-500 m** and **18/18 sub-1,000 m** low-visibility events.
+## 1. The Winter Problem & Target User
+Early-morning family travellers and fleet dispatchers planning departures along North India's Yamuna Expressway (Noida – Jewar – Mathura – Agra) face dense winter radiation fog where visibility can fall to ~40 metres. In our 75 km/h reference modeled scenario on a damp road (`t = 2.5 s`, `μ = 0.35`), simplified stopping distance is **115.29 m** — creating a **75.29 m visibility deficit** in 40 m fog.
 
-## 2. What FogGate Does
-FogGate is a local-first, fail-closed departure decision-support prototype (never a certified road-safety system or authorization to travel). It combines:
-1. **Evidence-Aware Weather Ingestion:** Resilient Aviation Weather Center METAR parsing (prevailing visibility only; excludes RVR, `BECMG`/`TEMPO` trends, and `RMK`) + parallel 4-waypoint Open-Meteo corridor ingestion with strict unit validation, Haversine station distances, and 90-minute freshness expiry.
-2. **Pure Stopping-Distance Physics:** Deterministic forward + Citardauq inverse-quadratic calculations (`backend/physics.py`, 44 unit tests) keeping internal math unrounded.
-3. **Authoritative Policy Guardrails (AWS Cedar):** External `policies/departure.cedar` evaluated via `cedarpy==4.12.2` against backend-authoritative state — default deny, version-mismatch forbid, terminal `CANCELLED` state, fail-closed on diagnostics errors, and live risk refresh before permitting `REQUEST_REVIEW`.
-4. **Transactional Decision Ledger (AWS ExtendDB 1.0):** Local loopback-only `extenddb/extenddb-dev:1.0.0` (SQLite persistence at `/var/lib/extenddb`) committing Trip State + Append-Only Audit Event + Durable Idempotency Receipt (with SHA-256 canonical payload hash) atomically via `TransactWriteItems`.
-5. **Corridor Intelligence Workspace:** Offline-capable React + TypeScript + Tailwind dark-graphite workspace with a custom SVG Yamuna Expressway schematic, stacked Reaction+Braking stopping-distance chart, live Cedar policy inspector, 20-thread ExtendDB race visualizer, idempotent replay, and trip reopen-by-ID.
+Furthermore, our 48-hour empirical benchmark across **141 real matched METAR observations** (`VIDP`: 96, `VIAG`: 45; `2026-12-17T19:00Z` – `2026-12-19T18:30Z`) shows Open-Meteo's gridded NWP visibility model had a **4,099.15 m MAE**, **+4,099.15 m signed bias** (consistent overestimation), and missed **5/5 `< 500 m`** and **18/18 `< 1,000 m`** matched low-visibility observations. Airport observations are regional proxies, not direct expressway measurements — which is precisely why uncertain or conflicting weather evidence must fail closed rather than silently permitting departure.
 
-## 3. How AWS Open-Source & Developer Tools Fit In
-- **AWS ExtendDB 1.0 (`extenddb/extenddb-dev:1.0.0`):** Verified locally with real `TransactWriteItems`, conditional version checks, SigV4 signing, 20-thread barrier contention (**1 committed, 19 conditional conflicts, 0 unexpected errors**), durable idempotency replay, and verified SQLite survival across `docker compose restart extenddb`.
-- **AWS Cedar (`cedarpy==4.12.2`):** External declarative policy engine enforcing fail-closed departure workflow authorization independently of frontend input.
-- **AWS SAM (`template.yaml`):** Template validated via `sam validate --lint` (Lambda container runtime disclosed as unverified in this release).
+## 2. Solution & Innovation
+FogGate is a local-first, fail-closed departure decision-support prototype (never a certified road-safety system or authorization to travel). It enforces five independent state dimensions — **mode**, **connectivity**, **freshness**, **risk**, and **dispatch decision** — across a clean modular monolith:
+1. **Evidence-Aware Weather Ingestion:** Resilient Aviation Weather Center METAR parser (prevailing visibility only; excludes RVR, `BECMG`/`TEMPO` trends, and `RMK`) + parallel 4-waypoint Open-Meteo ingestion with strict unit validation, Haversine station distances, 90-minute freshness expiry, and fail-closed offline cache preservation.
+2. **Deterministic Stopping-Distance Physics:** Pure forward + Citardauq inverse-quadratic model (`44` unit tests, unrounded internal calculations; never labels inverse bounds as safe speeds).
+3. **Authoritative Policy Guardrails (AWS Cedar):** External `policies/departure.cedar` evaluated via `cedarpy==4.12.2` against backend-authoritative state — default deny, version-mismatch forbid, terminal `CANCELLED` state, fail-closed on diagnostics errors, and authoritative live risk refresh before permitting `REQUEST_REVIEW`.
+4. **Transactional Decision Ledger (AWS ExtendDB 1.0):** Local loopback-only `extenddb/extenddb-dev:1.0.0` (SQLite persistence at `/var/lib/extenddb`) committing Trip State + Append-Only Audit Event + Durable Idempotency Receipt (SHA-256 canonical payload hash) atomically via `TransactWriteItems`.
+5. **Atmospheric Journey Workspace:** React + TypeScript + Tailwind interface with **Journey**, **Evidence**, and **Engineering** workspaces, adaptive shared-scale stopping-distance ruler, offline NW→SE corridor schematic, 20-slot ExtendDB concurrency visualizer, durable replay, and persisted trip reopening.
 
-## 4. Measured Engineering Evidence
-- **142 passing automated tests** (139 deterministic + 3 real ExtendDB 1.0 integration tests)
-- **15/15 Cedar policy gate cases** passing on Windows and Linux GitHub Actions CI
-- **8/8 vertical-slice runtime proofs** verified against live AWS ExtendDB 1.0
-- **141-sample matched METAR-vs-Open-Meteo benchmark** with persisted CSV rows and independent recalculation verification
+## 3. AWS Technology Usage
+- **AWS ExtendDB 1.0 (`extenddb/extenddb-dev:1.0.0`):** Verified locally with real `TransactWriteItems`, conditional version checks, SigV4 signing (`us-east-1`), a real 20-thread barrier race (**1 committed, 19 conditional conflicts, 0 unexpected errors**), durable idempotency replay, newer-hazard invalidation defeating stale human actions, and full state/audit recovery across `docker compose restart extenddb`.
+- **AWS Cedar (`cedarpy==4.12.2`):** External declarative policy engine enforcing fail-closed workflow authorization independently of frontend input (15/15 gate cases + 34 unit tests passing on Windows and Linux CI).
+- **AWS SAM (`template.yaml`):** Template-validated (`sam validate --lint`); Lambda container runtime disclosed as unverified in this release.
+
+## 4. Verified Results & Honest Limitations
+- **142 passing automated tests** (139 deterministic + 3 real AWS ExtendDB 1.0 integration tests), **8/8 vertical-slice runtime proofs**, **141-sample CSV-recalculated benchmark**, and verified `1440×900`, `1280×800`, and `390×844` browser renders (0 console errors).
+- **Limitations:** Experimental decision-support prototype only; airport METAR is not highway ground truth; local SQLite-backed ExtendDB tests do not establish production distributed-system throughput; AWS SAM is template-validated but runtime-unverified; historical replay mode is unavailable and fails closed.
+- **Future Scope:** Optional integration with verified roadside visibility sensors and archived historical fog replay fixtures.
+
+## 5. AI-Assisted Development Disclosure
+- **OpenAI ChatGPT:** Architecture review, independent security/correctness audits, and documentation review.
+- **Google Gemini:** Independent concept and architecture review.
+- **Google Antigravity (Gemini):** Implementation assistance across backend, Cedar policies, ExtendDB verification scripts, React UI, automated tests, and Nano Banana generation of the explicitly labeled illustrative `SIMULATION`-only fog scene (`expressway-fog-illustrative.jpg`).

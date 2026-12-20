@@ -344,25 +344,25 @@ export default function App() {
             })}
           </nav>
 
-          {/* Clean Mode Toggle */}
+          {/* Clean Mode Toggle (Historical Replay documented as unavailable) */}
           <div
             role="group"
             aria-label="Operating mode"
             className="inline-flex items-center rounded-lg border border-graphite-700 bg-graphite-900 p-0.5 text-xs"
           >
-            {(["SIMULATION", "LIVE", "REPLAY"] as Mode[]).map((m) => (
+            {(["SIMULATION", "LIVE"] as Mode[]).map((m) => (
               <button
                 key={m}
                 type="button"
                 onClick={() => handleModeSwitch(m)}
                 aria-pressed={mode === m}
-                className={`rounded-md px-2.5 py-1 font-medium transition ${
+                className={`rounded-md px-3 py-1 font-medium transition ${
                   mode === m
                     ? "bg-graphite-800 text-fg-text"
                     : "text-fg-muted hover:text-fg-text"
                 }`}
               >
-                {m === "SIMULATION" ? "Simulation" : m === "LIVE" ? "Live" : "Replay (N/A)"}
+                {m === "SIMULATION" ? "Simulation" : "Live"}
               </button>
             ))}
           </div>

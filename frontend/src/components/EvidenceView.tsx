@@ -196,7 +196,7 @@ export function EvidenceView({ assessment, benchmark }: EvidenceViewProps) {
                   {below500?.obs_below_model_above ?? 0} / {below1000?.obs_below_model_above ?? 0}
                 </div>
                 <div className="mt-1 text-xs text-fg-muted">
-                  Low-vis events (&lt;500 m / &lt;1000 m) missed by model
+                  Matched low-vis observations (&lt;500 m / &lt;1000 m) missed by model
                 </div>
               </div>
             </div>
