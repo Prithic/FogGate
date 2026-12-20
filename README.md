@@ -4,9 +4,9 @@
 
 FogGate is a local-first winter fog decision-support system for North India's Yamuna Expressway (Noida – Jewar – Mathura – Agra) that pairs stopping-distance physics, weather evidence, AWS Cedar policies, and AWS ExtendDB 1.0 to prevent outdated or uncertain data from clearing a departure hold. Built as a solo, pure-software, ₹0-budget submission for [AWS × WeMakeDevs Winter Hacks 2026](https://www.wemakedevs.org/aws/winter) (*FogGate — Smarter Departure Decisions in Winter Fog*).
 
-> **Watch Demo:** YouTube link will be added once uploaded *(rendered walkthrough ready locally at `demo_video/FogGate_Demo_Final.mp4`, `02:41.40`, recorded directly from the running app against persistent AWS ExtendDB 1.0)*.
+> **[Watch Demo on YouTube (2:41)](https://youtu.be/LanQ-YA-u6U)** — live Chrome walkthrough against persistent AWS ExtendDB 1.0 and AWS Cedar, with previously recorded proof explicitly labeled.
 
-![FogGate Journey workspace showing the 40 m simulated dense-fog scenario](docs/assets/crisis-workspace.png)
+[![Watch FogGate Demo on YouTube — Journey workspace showing the 40 m simulated dense-fog scenario](docs/assets/crisis-workspace.png)](https://youtu.be/LanQ-YA-u6U)
 
 *Live browser capture (`1440×900`) of the **Journey** workspace in `SIMULATION` mode (`40 m` simulated visibility vs. `115.29 m` damp stopping distance = `−75.3 m` deficit). Fog background is explicitly labeled illustrative, never a live camera or calibrated visibility reading.*
 

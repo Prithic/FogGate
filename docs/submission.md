@@ -4,6 +4,8 @@
 **Tagline:** *When visibility drops, uncertainty must never become permission.*
 **Author:** Prithic P (Solo · Pure Software · ₹0 Spend)
 **Event:** AWS × WeMakeDevs Winter Hacks 2026 (Bharat Builds Tour, Dec 17–20, 2026)
+**Repository:** https://github.com/Prithic/FogGate
+**Demo Video:** https://youtu.be/LanQ-YA-u6U *(2:41, real application walkthrough against persistent AWS ExtendDB 1.0; previously recorded proof explicitly labeled)*
 
 ## 1. The Winter Problem & Target User
 Early-morning family travellers and fleet dispatchers planning departures along North India's Yamuna Expressway (Noida – Jewar – Mathura – Agra) face dense winter radiation fog where visibility can fall to ~40 metres. In our 75 km/h reference modeled scenario on a damp road (`t = 2.5 s`, `μ = 0.35`), simplified stopping distance is **115.29 m** — creating a **75.29 m visibility deficit** in 40 m fog.
