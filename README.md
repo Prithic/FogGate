@@ -2,98 +2,142 @@
 
 **When visibility drops, uncertainty must never become permission.**
 
-Physics-informed fog-risk assessment and fail-closed departure decision-support system for North India's Yamuna Expressway (Noida – Jewar – Mathura – Agra). Built as a solo, pure-software, ₹0-budget submission for [AWS × WeMakeDevs Winter Hacks 2026](https://www.wemakedevs.org/aws/winter) (December 17–20, 2026).
+FogGate is a local-first winter fog decision-support system for North India's Yamuna Expressway (Noida – Jewar – Mathura – Agra) that pairs stopping-distance physics, weather evidence, AWS Cedar policies, and AWS ExtendDB 1.0 to prevent outdated or uncertain data from clearing a departure hold. Built as a solo, pure-software, ₹0-budget submission for [AWS × WeMakeDevs Winter Hacks 2026](https://www.wemakedevs.org/aws/winter) (*FogGate — Smarter Departure Decisions in Winter Fog*).
 
-> **Safety notice:** FogGate is an **experimental decision-support prototype**, never a certified traffic-safety system, navigation service, or authorization to travel. Airport METAR observations (`VIDP`, `VIAG`) are proxies, not expressway ground truth; Open-Meteo outputs are gridded NWP estimates. No output should be interpreted as a guaranteed safe speed or safe departure window.
+> **Watch Demo:** YouTube link will be added once uploaded *(rendered walkthrough ready locally at `demo_video/FogGate_Demo_Final.mp4`, `02:41.40`, recorded directly from the running app against persistent AWS ExtendDB 1.0)*.
 
-![FogGate Journey Workspace running against AWS ExtendDB 1.0](docs/assets/crisis-workspace.png)
+![FogGate Journey workspace showing the 40 m simulated dense-fog scenario](docs/assets/crisis-workspace.png)
 
-*Live browser capture (`1440×900`) of FogGate's Journey workspace showing the illustrative 40 m simulated dense-fog scenario (`115.3 m` damp stopping distance vs. `40 m` visibility = `−75.3 m` deficit) and adaptive shared-scale stopping-distance ruler. Demo video: `[Pending final YouTube URL]`.*
+*Live browser capture (`1440×900`) of the **Journey** workspace in `SIMULATION` mode (`40 m` simulated visibility vs. `115.29 m` damp stopping distance = `−75.3 m` deficit). Fog background is explicitly labeled illustrative, never a live camera or calibrated visibility reading.*
 
-| Evidence & Benchmark (`1280×800`) | Engineering & 20-Thread ExtendDB Race (`1280×800`) |
+---
+
+## The Problem
+
+During winter radiation fog on the Yamuna Expressway, visibility can drop to roughly **40 metres**. At a `75 km/h` reference speed on a damp road (`t = 2.5 s`, `μ = 0.35`), simplified level-road stopping distance is **115.29 metres** (`52.1 m` reaction + `63.2 m` braking) — creating a **75.29 m visibility deficit**. Posted speed limits alone do not tell a family or fleet dispatcher whether they can stop within what they can see.
+
+## What Makes FogGate Different
+
+Ordinary weather dashboards show a single visibility number and leave safety decisions to human guesswork. FogGate enforces a **fail-closed decision ledger**:
+
+- **Five separate state dimensions:** Mode (`LIVE` / `SIMULATION`), Connectivity (`ONLINE` / `OFFLINE` / `DEGRADED`), Freshness (`FRESH` / `STALE` / `MISSING`), Risk (`HIGH_RISK` / `INSUFFICIENT_EVIDENCE` / `LOWER_ESTIMATED_RISK`), and Dispatch (`PLANNED` / `HELD` / `REVIEW_REQUIRED` / `CANCELLED`).
+- **Missing or stale evidence never clears a hold:** Re-fetching an old observation never resets its age, and airport visibility never independently proves the expressway is clear.
+- **UI cannot override policy or history:** External Cedar policies evaluate authoritative backend state, and transactional conditional writes reject outdated human decisions when newer fog evidence arrives.
+
+## How It Works
+
+1. **Observe & Calculate:** Ingests aviation weather observations (`VIDP`, `VIAG`) and 4-waypoint Open-Meteo forecasts (or the explicitly labeled `40 m` simulation), then computes unrounded stopping distance and visibility deficit (`backend/physics.py`, `backend/weather.py`, `backend/evidence.py`).
+2. **Authorize (AWS Cedar):** Evaluates external `policies/departure.cedar` via `cedarpy==4.12.2` against backend-authoritative state — defaulting to **DENY** when evidence is hazardous, stale, offline, missing, or mismatched (`backend/policy.py`).
+3. **Commit Atomically (AWS ExtendDB 1.0):** Persists **Trip State + Append-Only Audit Event + Durable SHA-256 Idempotency Receipt** together via `TransactWriteItems` with conditional version checks (`backend/ledger.py`).
+
+## Verified Results
+
+All numbers below are backed by executed tests and committed artifacts in this repository:
+
+| Proof Area | Verified Result | Type | Evidence |
+| --- | --- | --- | --- |
+| **Automated Test Suite** | **142/142 passing** (`139` deterministic + `3` real AWS ExtendDB 1.0 integration tests), Ruff lint/format clean | Live test run | [tests/](tests/) |
+| **Vertical-Slice Runtime Proof** | **8/8 sections passed** on real ExtendDB 1.0 (dual-feed probe, offline resilience, `40 m` simulation, Cedar denial, newer-hazard invalidation, 20-thread race, durable idempotency, restart recovery) | Previously recorded | [vertical_slice_proof.json](evidence/vertical_slice_proof.json) |
+| **20-Thread Transaction Race** | **`1` committed, `19` conditional conflicts, `0` unexpected errors** (`v2 → v3`) against `extenddb/extenddb-dev:1.0.0` | Live & recorded | [extenddb_gate.json](evidence/feasibility/extenddb_gate.json), [extenddb_persistence.json](evidence/feasibility/extenddb_persistence.json) |
+| **Cedar Policy Gate** | **15/15 gate cases** + **34 unit tests** passing on Windows and Linux CI (`policy2` denies `REQUEST_REVIEW` under `HIGH_RISK`) | Live & CI | [cedar_gate.json](evidence/feasibility/cedar_gate.json), [tests/test_policy.py](tests/test_policy.py) |
+| **48-Hour Airport-vs-Model Benchmark** | **141 matched observations** (`VIDP`: 96, `VIAG`: 45; `2026-12-17T19:00Z`–`2026-12-19T18:30Z`): **`4,099.15 m` MAE**, **`3,860.0 m` median AE**, **`+4,099.15 m` signed bias**, **`5/5 < 500 m`** and **`18/18 < 1,000 m`** matched observations missed by Open-Meteo | Persisted CSV | [metar_vs_open_meteo_rows.csv](evidence/benchmarks/metar_vs_open_meteo_rows.csv), [metar_vs_open_meteo.json](evidence/benchmarks/metar_vs_open_meteo.json) |
+| **Responsive UI Verification** | Verified at `1440×900`, `1280×800`, and `390×844` (`0` console errors, `0` horizontal overflow) | Live browser | [frontend/](frontend/) |
+
+*Airport observations (`VIDP`, `VIAG`) are regional proxies compared against Open-Meteo's gridded model — not direct expressway ground truth or distinct fog events.*
+
+## How AWS Technologies Are Used
+
+FogGate runs open-source AWS technologies **locally at ₹0 spend** (not deployed managed AWS cloud services):
+
+- **AWS ExtendDB 1.0 (`extenddb/extenddb-dev:1.0.0`):** Loopback-only (`127.0.0.1:18080`) persistent SQLite store (`/var/lib/extenddb`). Used for atomic `TransactWriteItems`, conditional version checks, SigV4 signing (`us-east-1`), durable idempotency replay, and verified restart recovery across `docker compose restart extenddb`.
+- **AWS Cedar (`cedarpy==4.12.2`):** External declarative authorization policies (`policies/departure.cedar`) enforcing default-deny, principal restrictions, version-mismatch protection (including `APPLY_EVALUATION`), terminal `CANCELLED` state, and fail-closed error handling.
+- **AWS SAM (`template.yaml`):** Handler (`backend/handler.py`) is Lambda-compatible and `template.yaml` passes `sam validate --lint`. End-to-end Lambda container runtime (`sam local start-api`) is explicitly **unverified** in this release.
+
+## Evidence & Engineering Workspaces
+
+| Evidence & 141-Sample Benchmark (`1280×800`) | Engineering & 20-Thread ExtendDB Race (`1280×800`) |
 | --- | --- |
 | ![Evidence Corridor Workspace](docs/assets/evidence-corridor.png) | ![Engineering 20-Thread ExtendDB Race](docs/assets/engineering-race.png) |
-
-## Verified Capabilities & Measured Evidence
-
-| Proof Area | Verified Result | Evidence |
-| --- | --- | --- |
-| **Stopping-Distance Physics** | 44/44 numerical, Citardauq inverse-quadratic, monotonicity, and NaN/Inf/edge-case tests passing (`75 km/h` → `62.85 m` dry, `115.29 m` damp; `40 m` fog → `-75.29 m` deficit). | [tests/test_physics.py](tests/test_physics.py) |
-| **METAR & Open-Meteo Evidence Engine** | Prevailing visibility parser excluding RVR (`R05/P2000`), trends (`BECMG`/`TEMPO`), and `RMK`; 4-waypoint Open-Meteo ingestion; 90-min freshness & authoritative live risk refresh before review; fail-closed spatial uncertainty. | [tests/test_weather.py](tests/test_weather.py), [tests/test_evidence.py](tests/test_evidence.py), [weather_feeds_probe.json](evidence/feasibility/weather_feeds_probe.json) |
-| **Matched METAR vs. NWP Benchmark** | **141 real matched observations (`VIDP`: 96, `VIAG`: 45; `2026-12-17T19:00Z`–`2026-12-19T18:30Z`):** Open-Meteo MAE `4,099.15 m`, median AE `3,860.0 m`, signed bias `+4,099.15 m` (consistent overestimation), **5/5 `< 500 m`** and **18/18 `< 1,000 m`** matched low-visibility observations missed by NWP model. Airport-vs-model only (not expressway ground truth). CSV rows persisted & independently recalculated. | [metar_vs_open_meteo.json](evidence/benchmarks/metar_vs_open_meteo.json), [metar_vs_open_meteo_rows.csv](evidence/benchmarks/metar_vs_open_meteo_rows.csv), [scripts/benchmark.py](scripts/benchmark.py) |
-| **Cedar Policy Guardrails** | `cedarpy==4.12.2` with external `policies/departure.cedar`: 15/15 gate cases + 34 unit tests passing on Windows and Linux CI (default deny, version mismatch forbid, terminal `CANCELLED`, fail-closed on diagnostics errors). | [cedar_gate.json](evidence/feasibility/cedar_gate.json), [tests/test_policy.py](tests/test_policy.py) |
-| **AWS ExtendDB 1.0 Transactions & 20-Thread Race** | Verified against real `extenddb/extenddb-dev:1.0.0` (`127.0.0.1:18080`, persistent SQLite `/var/lib/extenddb`): **1 committed, 19 conditional conflicts, 0 contention, 0 unexpected errors**, newer hazard defeating stale human ack, durable idempotency replay, and verified DB + app restart recovery. | [extenddb_gate.json](evidence/feasibility/extenddb_gate.json), [extenddb_persistence.json](evidence/feasibility/extenddb_persistence.json), [vertical_slice_proof.json](evidence/vertical_slice_proof.json) |
-| **Corridor Intelligence Workspace** | React + TypeScript + Vite + Tailwind dark-graphite workspace verified in browser (`1280×800` desktop & `390×844` mobile, 0 console errors, 0 horizontal overflow) against `extenddb_1_0` with custom SVG logomark, interactive corridor schematic, stacked Reaction+Braking chart, Cedar/Race/Benchmark tabs, replay & reopen controls, and 2m50s demo script. | [frontend/](frontend/), [docs/demo-script.md](docs/demo-script.md), [docs/submission.md](docs/submission.md), [tests/test_extenddb_integration.py](tests/test_extenddb_integration.py) |
 
 ## Architecture
 
 ```text
-React + TypeScript Crisis Workspace (local SVG, zero external tiles)
+React + TypeScript Workspace (local SVG, zero external map tiles)
         │  HTTP JSON (/api → 127.0.0.1:8080)
-AWS SAM Lambda-Compatible Handler (backend/handler.py, template.yaml)
+Lambda-Compatible Handler (backend/handler.py · AWS SAM template.yaml)
         │
-Orchestration Service (backend/service.py — unified LIVE/SIMULATION + evidence expiry)
+Orchestration Service (backend/service.py)
    ├── Weather Ingestion (backend/weather.py — AWC METAR + 4-waypoint Open-Meteo)
    ├── Stopping-Distance Physics (backend/physics.py — pure, deterministic)
    ├── Fail-Closed Evidence & Risk (backend/evidence.py)
-   ├── Cedar Authorization (backend/policy.py + policies/departure.cedar)
+   ├── AWS Cedar Policy Engine (backend/policy.py + policies/departure.cedar)
    └── Transactional Ledger (backend/ledger.py → AWS ExtendDB 1.0 on 127.0.0.1:18080)
 ```
 
-See [docs/architecture.md](docs/architecture.md) and [docs/data-provenance.md](docs/data-provenance.md) for full invariants.
+See [docs/architecture.md](docs/architecture.md) and [docs/data-provenance.md](docs/data-provenance.md) for invariants and data-provenance rules.
 
-## Local Setup & Reproducibility
+## Quick Start
 
-### Prerequisites
-- Python 3.12 (`uv` recommended), Node.js 22+, Docker Desktop, AWS SAM CLI (optional for SAM validation/build).
+**Prerequisites:** Python 3.12 (`uv` recommended), Node.js 22+, Docker Desktop.
 
-### 1. Start AWS ExtendDB 1.0 (loopback-only, persistent SQLite)
 ```powershell
+# 1. Start AWS ExtendDB 1.0 (loopback-only, persistent SQLite)
 docker compose up -d extenddb
-```
-> **Security invariant:** ExtendDB is bound strictly to `127.0.0.1:18080`. Never expose development database endpoints to `0.0.0.0` or the public internet.
 
-### 2. Install Python 3.12 dependencies & run tests
-```powershell
+# 2. Install Python dependencies
 uv venv --python 3.12 .venv
 uv pip install --python .venv\Scripts\python.exe -r backend\requirements.txt pytest==8.3.4 ruff==0.8.6
-.\.venv\Scripts\ruff.exe check backend scripts tests
-.\.venv\Scripts\ruff.exe format --check backend scripts tests
-.\.venv\Scripts\pytest.exe -v
-```
 
-### 3. Run real ExtendDB 1.0 capability gate & integration tests
-```powershell
-.\.venv\Scripts\python.exe scripts\gate_extenddb.py --endpoint http://127.0.0.1:18080 --label extenddb --container foggate-extenddb
-$env:FOGGATE_EXTENDDB_ENDPOINT="http://127.0.0.1:18080"
-.\.venv\Scripts\pytest.exe -v tests\test_extenddb_integration.py
-```
-
-### 4. Run the full application locally (Backend + Frontend)
-Terminal 1 (Backend wired to ExtendDB 1.0):
-```powershell
+# 3. Terminal 1 — Start backend wired to ExtendDB 1.0
 $env:FOGGATE_DB_ENDPOINT="http://127.0.0.1:18080"
 $env:FOGGATE_DB_TABLE="foggate_ledger"
 $env:FOGGATE_DB_LABEL="extenddb_1_0"
 $env:FOGGATE_ENABLE_DEV_ROUTES="1"
 $env:PYTHONPATH="."
 .\.venv\Scripts\python.exe backend\dev_server.py
-```
-Terminal 2 (Frontend):
-```powershell
+
+# 4. Terminal 2 — Start frontend
 cd frontend
 npm ci
 npm run dev -- --host 127.0.0.1 --port 5173
 ```
-Open `http://127.0.0.1:5173/`.
 
-## Known Limitations
-- **Historical Replay (`REPLAY` mode):** Explicitly marked **UNAVAILABLE** in this release; fails closed to `INSUFFICIENT_EVIDENCE` and never silently falls back to `SIMULATED_TEST`.
-- **AWS SAM Lambda container runtime:** `sam validate --lint` passes (`template.yaml` valid); `cedarpy` is verified on Windows and Linux GitHub Actions CI, while `sam local start-api` end-to-end Lambda container invocation remains pending completion of the large `sam build --use-container` base image pull.
-- **External feed latency:** Live Open-Meteo requests use bounded timeouts (`10s`); transient upstream timeouts degrade connectivity honestly (`DEGRADED` / `OFFLINE`) and fail closed rather than fabricating estimates.
+Open `http://127.0.0.1:5173/` (starts on **Journey** in `SIMULATION` mode). Never bind ExtendDB or `dev_server.py` to `0.0.0.0`.
 
-## AI-Assisted Development Disclosure
-- **OpenAI ChatGPT:** Architecture design review, independent security/correctness audits across Phase 0–3, and documentation review.
+## Reproducibility & Tests
+
+```powershell
+# Lint, format, and full test suite (139 deterministic + 3 real ExtendDB integration tests)
+.\.venv\Scripts\ruff.exe check backend scripts tests
+.\.venv\Scripts\ruff.exe format --check backend scripts tests
+$env:FOGGATE_EXTENDDB_ENDPOINT="http://127.0.0.1:18080"
+.\.venv\Scripts\pytest.exe -v
+
+# Standalone ExtendDB capability gate & frontend checks
+.\.venv\Scripts\python.exe scripts\gate_extenddb.py --endpoint http://127.0.0.1:18080 --label extenddb --container foggate-extenddb
+cd frontend; npx tsc --noEmit; npm run build
+```
+
+## Known Limitations & Safety Boundaries
+
+- **Experimental prototype only:** Not a certified road-safety system, navigation app, or authorization to travel. Never label inverse stopping-distance bounds as "safe speeds."
+- **Proxy data, not road ground truth:** Airport METAR observations (`VIDP`, `VIAG`) are regional proxies; Open-Meteo outputs are gridded NWP estimates. The 141-sample benchmark is limited to its 48-hour window.
+- **Local database scope:** SQLite-backed ExtendDB 1.0 tests verify transactional semantics and restart persistence, not production distributed-cluster throughput.
+- **AWS SAM runtime:** `template.yaml` is validated (`sam validate --lint`), while `sam local start-api` Lambda container runtime remains **unverified**.
+- **Historical replay:** `REPLAY` mode is unavailable in this release and fails closed without falling back to simulated data.
+- **Dev-only routes:** `POST /dev/trips/{id}/concurrency-demo` is strictly disabled unless `FOGGATE_ENABLE_DEV_ROUTES=1`.
+
+## AI-Assisted Development Disclosures
+
+- **OpenAI ChatGPT:** Architecture design review, independent security/correctness audits, and documentation review.
 - **Google Gemini:** Independent concept and architecture review.
-- **Google Antigravity (Gemini):** Implementation assistance across backend modules, Cedar policies, ExtendDB/concurrency verification scripts, React frontend, and automated tests. All test outputs, database transactions, and browser verifications were executed directly against local runtimes.
-- **AI-Generated Illustrative Asset:** `frontend/src/assets/expressway-fog-illustrative.jpg` was generated via Google Antigravity's image generator (Nano Banana) solely as an explicitly labeled illustrative backdrop for `SIMULATION` mode (`"Illustrative 40 m fog scene · Not live camera or calibrated visibility"`). It is never displayed in `LIVE` mode and never implies measured roadside conditions.
+- **Google Antigravity (Gemini):** Implementation assistance across backend modules, Cedar policies, ExtendDB verification scripts, React frontend, and automated tests.
+- **Nano Banana (image generation):** Generated `frontend/src/assets/expressway-fog-illustrative.jpg` (explicitly labeled illustrative backdrop shown only in `SIMULATION` mode, never `LIVE`) and the YouTube thumbnail (`Illustrative scene` labeled).
+- **Microsoft Edge Neural TTS (`edge-tts`, `en-US-AndrewNeural`):** Demo video narration in `demo_video/FogGate_Demo_Final.mp4`.
+- **Playwright & FFmpeg:** Automated recording and encoding of the actual running FogGate application (`02:41.40`, `1920×1080`, `30 fps`). Previously recorded verification evidence (`vertical_slice_proof.json` section 5) is explicitly labeled in the video.
+
+## License & Attribution
+
+Released under the [MIT License](LICENSE) (Copyright © 2026 Prithic P).
+Weather feeds: [Aviation Weather Center](https://aviationweather.gov/data/api/) (METAR) and [Open-Meteo](https://open-meteo.com/en/docs).
+Policy & database technologies: AWS Cedar (`cedarpy`) and AWS ExtendDB 1.0 (`extenddb/extenddb-dev:1.0.0`).

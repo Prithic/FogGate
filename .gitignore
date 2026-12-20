@@ -39,6 +39,9 @@ frontend/test-results/
 *.pem
 *.key
 
+# Local demo video production outputs
+demo_video/
+
 # OS / Editor
 .DS_Store
 Thumbs.db

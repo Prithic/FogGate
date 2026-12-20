@@ -31,4 +31,7 @@ FogGate is a local-first, fail-closed departure decision-support prototype (neve
 ## 5. AI-Assisted Development Disclosure
 - **OpenAI ChatGPT:** Architecture review, independent security/correctness audits, and documentation review.
 - **Google Gemini:** Independent concept and architecture review.
-- **Google Antigravity (Gemini):** Implementation assistance across backend, Cedar policies, ExtendDB verification scripts, React UI, automated tests, and Nano Banana generation of the explicitly labeled illustrative `SIMULATION`-only fog scene (`expressway-fog-illustrative.jpg`).
+- **Google Antigravity (Gemini):** Implementation assistance across backend, Cedar policies, ExtendDB verification scripts, React UI, and automated tests.
+- **Nano Banana:** Generated the explicitly labeled illustrative `SIMULATION`-only fog scene (`expressway-fog-illustrative.jpg`) and YouTube thumbnail.
+- **Microsoft Edge Neural TTS (`edge-tts`, `en-US-AndrewNeural`):** Narration audio in `demo_video/FogGate_Demo_Final.mp4`.
+- **Playwright & FFmpeg:** Automated browser recording and encoding of the live application walkthrough (`02:41.40`); previously recorded proof (`vertical_slice_proof.json` section 5) is explicitly labeled.
