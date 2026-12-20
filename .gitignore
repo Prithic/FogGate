@@ -27,6 +27,7 @@ frontend/test-results/
 # Local database runtime volumes (never commit live DB files)
 .extenddb-data/
 .dynamodb-data/
+.foggate-cache/
 *.sqlite
 *.sqlite3
 *.db
@@ -37,6 +38,9 @@ frontend/test-results/
 !.env.example
 *.pem
 *.key
+
+# Local demo video production outputs
+demo_video/
 
 # OS / Editor
 .DS_Store

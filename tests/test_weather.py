@@ -254,3 +254,85 @@ class TestSpatialAndNormalization:
         assert all(f.provenance == PROVENANCE_SIMULATED_TEST for f in fcs)
         assert all(f.retrieved_at_utc == ref and f.units_validated for f in fcs)
         assert obs[0].visibility.visibility_m == 40.0
+
+    def test_malformed_statute_mile_fractions_do_not_crash(self) -> None:
+        for raw in (
+            "METAR KORD 181200Z 28010KT 1/0SM FG",
+            "METAR KORD 181200Z 28010KT 1 1/0SM FG",
+            "METAR KORD 181200Z 28010KT M0/0SM FG",
+        ):
+            vis = parse_metar_visibility(raw)
+            assert vis.visibility_m is None
+            assert vis.qualifier == "INVALID"
+
+    def test_fetch_awc_metar_detailed_preserves_valid_when_one_record_malformed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from backend.weather import fetch_awc_metar_detailed
+
+        fixture = json.loads(Path("data/fixtures/metar_sample.json").read_text(encoding="utf-8"))
+        bad_record = {"icaoId": "BROKEN", "lat": "not-a-float", "lon": 77.0}
+
+        class _FakeResp:
+            url = "https://aviationweather.gov/api/data/metar?ids=VIDP,VIAG&format=json"
+
+            def raise_for_status(self) -> None:
+                return None
+
+            def json(self) -> list[dict[str, object]]:
+                return [fixture[0], bad_record]
+
+        monkeypatch.setattr("backend.weather.requests.get", lambda *a, **kw: _FakeResp())
+        obs, failures = fetch_awc_metar_detailed(("VIDP", "VIAG"))
+        assert len(obs) == 1
+        assert obs[0].station_icao == "VIDP"
+        assert len(failures) == 1
+        assert "BROKEN" in failures[0]
+
+    def test_fetch_open_meteo_corridor_preserves_valid_waypoints_on_partial_failure(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from backend.weather import fetch_open_meteo_corridor
+
+        def _fake_get(url: str, *, params: dict[str, object], **_kw: object) -> object:
+            if float(params["latitude"]) == 28.1286:  # Jewar waypoint fails
+                raise RuntimeError("simulated timeout")
+
+            class _Resp:
+                def __init__(self, lat: float, lon: float) -> None:
+                    self.url = f"{url}?latitude={lat}&longitude={lon}"
+                    self._lat = lat
+                    self._lon = lon
+
+                def raise_for_status(self) -> None:
+                    return None
+
+                def json(self) -> dict[str, object]:
+                    return {
+                        "latitude": self._lat,
+                        "longitude": self._lon,
+                        "current_units": {
+                            "visibility": "m",
+                            "temperature_2m": "°C",
+                            "dew_point_2m": "°C",
+                            "relative_humidity_2m": "%",
+                            "wind_speed_10m": "km/h",
+                        },
+                        "current": {
+                            "time": "2026-12-18T17:30",
+                            "visibility": 3500.0,
+                            "temperature_2m": 12.0,
+                            "dew_point_2m": 9.0,
+                            "relative_humidity_2m": 80,
+                            "wind_speed_10m": 5.0,
+                        },
+                    }
+
+            return _Resp(float(params["latitude"]), float(params["longitude"]))
+
+        monkeypatch.setattr("backend.weather.requests.get", _fake_get)
+        fcs, failures = fetch_open_meteo_corridor()
+        assert len(fcs) == 3
+        assert {f.waypoint_id for f in fcs} == {"noida", "mathura", "agra"}
+        assert len(failures) == 1
+        assert "jewar" in failures[0]

@@ -1,0 +1,11 @@
+{
+  "verified_at_utc": "2026-12-19T17:31:17.980854+00:00",
+  "endpoint": "http://127.0.0.1:18080",
+  "table_name": "foggate_gate_9c65c19726",
+  "trip_id": "trip-81e4a518",
+  "state_present": true,
+  "state_version": 4,
+  "audit_count": 3,
+  "receipt_present": true,
+  "passed": true
+}

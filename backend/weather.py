@@ -11,6 +11,7 @@ Safety & provenance invariants:
 
 from __future__ import annotations
 
+import concurrent.futures
 import math
 import re
 from dataclasses import dataclass
@@ -295,14 +296,20 @@ def parse_metar_visibility(
             and _FRAC_SM_RE.match(current_tokens[idx + 1])
         ):
             frac_str = _FRAC_SM_RE.match(current_tokens[idx + 1]).group(1)  # type: ignore[union-attr]
-            sm_val = float(int(tok) + Fraction(frac_str))
+            raw_sm_tok = f"{tok} {current_tokens[idx + 1]}"
+            try:
+                sm_val = float(int(tok) + Fraction(frac_str))
+            except (ValueError, ZeroDivisionError):
+                prevailing = MetarVisibility(None, False, False, "INVALID", "sm", raw_sm_tok)
+                idx += 2
+                continue
             prevailing = MetarVisibility(
                 visibility_m=sm_val * METRES_PER_STATUTE_MILE,
                 is_lower_bound=False,
                 is_upper_bound=False,
                 qualifier="EXACT",
                 source_unit="sm",
-                raw_token=f"{tok} {current_tokens[idx + 1]}",
+                raw_token=raw_sm_tok,
             )
             idx += 2
             continue
@@ -311,7 +318,16 @@ def parse_metar_visibility(
         sm_match = _SM_SINGLE_RE.match(tok)
         if sm_match and prevailing is None:
             prefix, num_part = sm_match.group(1), sm_match.group(2)
-            sm_val = float(Fraction(num_part)) if "/" in num_part else float(num_part)
+            try:
+                sm_val = float(Fraction(num_part)) if "/" in num_part else float(num_part)
+            except (ValueError, ZeroDivisionError):
+                prevailing = MetarVisibility(None, False, False, "INVALID", "sm", tok)
+                idx += 1
+                continue
+            if not math.isfinite(sm_val) or sm_val < 0.0:
+                prevailing = MetarVisibility(None, False, False, "INVALID", "sm", tok)
+                idx += 1
+                continue
             is_lb = prefix == "P"
             is_ub = prefix == "M"
             qual = "GREATER_THAN" if is_lb else ("LESS_THAN" if is_ub else "EXACT")
@@ -622,13 +638,32 @@ def build_simulated_40m_scenario(
     return obs, forecasts
 
 
-def fetch_awc_metar(
+OPEN_METEO_FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
+OPEN_METEO_CURRENT_VARS = (
+    "visibility,temperature_2m,dew_point_2m,relative_humidity_2m,wind_speed_10m"
+)
+
+
+@dataclass(frozen=True, slots=True)
+class LiveFeedResult:
+    """Combined result of fetching live AWC METAR and Open-Meteo corridor feeds."""
+
+    observations: tuple[NormalizedObservation, ...]
+    forecasts: tuple[NormalizedForecastPoint, ...]
+    metar_ok: bool
+    forecast_ok: bool
+    source_failures: tuple[str, ...]
+    retrieved_at_utc: datetime
+
+
+def fetch_awc_metar_detailed(
     station_ids: tuple[str, ...] = ("VIDP", "VIAG"),
     *,
     timeout_s: float = 10.0,
-) -> tuple[list[NormalizedObservation], str | None]:
-    """Fetch and normalize live METAR observations from Aviation Weather Center."""
+) -> tuple[list[NormalizedObservation], list[str]]:
+    """Fetch live METAR observations; a single malformed record never discards valid ones."""
     url = "https://aviationweather.gov/api/data/metar"
+    failures: list[str] = []
     try:
         resp = requests.get(
             url,
@@ -639,17 +674,121 @@ def fetch_awc_metar(
         resp.raise_for_status()
         payload = resp.json()
         if not isinstance(payload, list):
-            return [], "Unexpected non-list METAR payload"
+            return [], ["AWC METAR returned unexpected non-list JSON payload"]
         retrieved_at_utc = datetime.now(UTC)
-        observations = [
-            normalize_awc_metar_record(
-                rec,
-                source_url=resp.url,
-                provenance=PROVENANCE_LIVE_OBSERVATION,
-                retrieved_at_utc=retrieved_at_utc,
-            )
-            for rec in payload
-        ]
-        return observations, None
+        observations: list[NormalizedObservation] = []
+        for idx, rec in enumerate(payload):
+            if not isinstance(rec, dict):
+                failures.append(f"AWC METAR record[{idx}] is not a JSON object")
+                continue
+            try:
+                observations.append(
+                    normalize_awc_metar_record(
+                        rec,
+                        source_url=resp.url,
+                        provenance=PROVENANCE_LIVE_OBSERVATION,
+                        retrieved_at_utc=retrieved_at_utc,
+                    )
+                )
+            except Exception as rec_exc:
+                icao = rec.get("icaoId", f"idx={idx}")
+                failures.append(
+                    f"AWC METAR record[{icao}] malformed: {type(rec_exc).__name__}: {rec_exc}"
+                )
+        return observations, failures
     except Exception as exc:
-        return [], f"{type(exc).__name__}: {exc}"
+        return [], [f"AWC METAR fetch failed: {type(exc).__name__}: {exc}"]
+
+
+def fetch_awc_metar(
+    station_ids: tuple[str, ...] = ("VIDP", "VIAG"),
+    *,
+    timeout_s: float = 10.0,
+) -> tuple[list[NormalizedObservation], str | None]:
+    """Backwards-compatible wrapper around `fetch_awc_metar_detailed`."""
+    observations, failures = fetch_awc_metar_detailed(station_ids, timeout_s=timeout_s)
+    if observations:
+        return observations, None
+    return [], "; ".join(failures) if failures else "No METAR observations returned"
+
+
+def _fetch_single_open_meteo_waypoint(
+    wp: dict[str, Any], timeout_s: float
+) -> tuple[NormalizedForecastPoint | None, str | None]:
+    try:
+        resp = requests.get(
+            OPEN_METEO_FORECAST_URL,
+            params={
+                "latitude": wp["lat"],
+                "longitude": wp["lon"],
+                "current": OPEN_METEO_CURRENT_VARS,
+                "timezone": "UTC",
+            },
+            headers={"User-Agent": "FogGate-WinterHacks2026/0.1", "Accept": "application/json"},
+            timeout=timeout_s,
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+        if not isinstance(payload, dict):
+            return None, f"Open-Meteo[{wp['id']}] returned non-object JSON"
+        retrieved_at_utc = datetime.now(UTC)
+        point = normalize_open_meteo_current(
+            payload,
+            waypoint_id=wp["id"],
+            waypoint_name=wp["name"],
+            source_url=resp.url,
+            provenance=PROVENANCE_LIVE_FORECAST,
+            retrieved_at_utc=retrieved_at_utc,
+        )
+        return point, None
+    except Exception as exc:
+        return None, f"Open-Meteo[{wp['id']}] failed: {type(exc).__name__}: {exc}"
+
+
+def fetch_open_meteo_corridor(
+    waypoints: tuple[dict[str, Any], ...] = CORRIDOR_WAYPOINTS,
+    *,
+    timeout_s: float = 10.0,
+) -> tuple[list[NormalizedForecastPoint], list[str]]:
+    """Fetch Open-Meteo current estimates for all corridor waypoints in parallel."""
+    forecasts: list[NormalizedForecastPoint] = []
+    failures: list[str] = []
+    if not waypoints:
+        return forecasts, failures
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(waypoints)) as pool:
+        futures = [
+            pool.submit(_fetch_single_open_meteo_waypoint, wp, timeout_s) for wp in waypoints
+        ]
+        for fut in futures:
+            point, err = fut.result()
+            if point is not None:
+                forecasts.append(point)
+            if err is not None:
+                failures.append(err)
+    return forecasts, failures
+
+
+def fetch_live_corridor_feeds(
+    station_ids: tuple[str, ...] = ("VIDP", "VIAG"),
+    waypoints: tuple[dict[str, Any], ...] = CORRIDOR_WAYPOINTS,
+    *,
+    timeout_s: float = 10.0,
+) -> LiveFeedResult:
+    """Fetch live AWC METAR observations and 4-waypoint Open-Meteo forecasts in parallel."""
+    retrieved = datetime.now(UTC)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        metar_fut = pool.submit(fetch_awc_metar_detailed, station_ids, timeout_s=timeout_s)
+        fc_fut = pool.submit(fetch_open_meteo_corridor, waypoints, timeout_s=timeout_s)
+        obs, metar_failures = metar_fut.result()
+        fcs, fc_failures = fc_fut.result()
+
+    metar_ok = len(obs) > 0
+    forecast_ok = len(fcs) == len(waypoints) and len(fcs) > 0
+    return LiveFeedResult(
+        observations=tuple(obs),
+        forecasts=tuple(fcs),
+        metar_ok=metar_ok,
+        forecast_ok=forecast_ok,
+        source_failures=tuple(metar_failures + fc_failures),
+        retrieved_at_utc=retrieved,
+    )

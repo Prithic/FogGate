@@ -1,0 +1,59 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: FogGate local-first AWS SAM API template (Python 3.12, zero cloud spend).
+
+Globals:
+  Function:
+    Timeout: 15
+    MemorySize: 256
+    Runtime: python3.12
+    Environment:
+      Variables:
+        FOGGATE_DB_ENDPOINT: ""
+        FOGGATE_DB_TABLE: foggate_ledger
+        FOGGATE_DB_LABEL: extenddb
+        FOGGATE_CACHE_DIR: /tmp/foggate-cache
+        FOGGATE_ENABLE_DEV_ROUTES: "0"
+
+Resources:
+  FogGateApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .
+      Handler: backend.handler.lambda_handler
+      Events:
+        CorridorStatus:
+          Type: HttpApi
+          Properties:
+            Path: /corridor/status
+            Method: GET
+        CreateTrip:
+          Type: HttpApi
+          Properties:
+            Path: /trips
+            Method: POST
+        GetTrip:
+          Type: HttpApi
+          Properties:
+            Path: /trips/{id}
+            Method: GET
+        EvaluateTrip:
+          Type: HttpApi
+          Properties:
+            Path: /trips/{id}/evaluate
+            Method: POST
+        DecisionTrip:
+          Type: HttpApi
+          Properties:
+            Path: /trips/{id}/decision
+            Method: POST
+        AuditTrip:
+          Type: HttpApi
+          Properties:
+            Path: /trips/{id}/audit
+            Method: GET
+        Health:
+          Type: HttpApi
+          Properties:
+            Path: /health
+            Method: GET
